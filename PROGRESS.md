@@ -72,3 +72,6 @@
 - Fait : `store.get_discomfort_logs()` enrichi par agrégation SQL par cluster dans la fenêtre ±300 s (nb occurrences, fréq moy, émergence max, label) → `correlated_clusters` / `cluster_ids` ; badges cliquables (couleur cluster, info-bulle, filtrage 1-clic) dans le journal des gênes + bandeau de crise ; ligne d'export textuel ; CLI `discomfort-logs` (texte + --json).
 - Gate : 190 tests verts, ruff propre sur les fichiers modifiés ; entry decision-log ajoutée.
 - Commité ce tour. Prochain : déploiement pi-t620 puis M9 smoke / I70 style hardening.
+
+## 2026-12-03 — Code review
+- [x] CODE-REVIEW.md écrite : 2 P0, 8 P1, 11 P2, 9 P3
