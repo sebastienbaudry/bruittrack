@@ -5,11 +5,13 @@ Uses Python stdlib ThreadingHTTPServer and serves a zero-dependency HTML5/Canvas
 
 from __future__ import annotations
 
+import hmac
 import http.server
 import io
 import ipaddress
 import json
 import logging
+import math
 import time
 import urllib.parse
 import wave
@@ -28,8 +30,9 @@ MAX_POST_BODY = 64 * 1024  # 64 Ko max pour les corps de requêtes POST
 MAX_API_LIMIT = 50_000  # Plafond strict pour les requêtes paginées
 
 
-# Plage Tailscale / Carrier-Grade NAT (RFC 6598)
-TAILSCALE_IPV4_NET = ipaddress.IPv4Network("100.64.0.0/10")
+PRIVATE_LAN = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
 
 
 def get_local_interfaces_networks() -> list[ipaddress.IPv6Network]:
@@ -47,7 +50,12 @@ def get_local_interfaces_networks() -> list[ipaddress.IPv6Network]:
                         prefix_len = int(parts[2], 16)
                         chunks = [raw_hex[i : i + 4] for i in range(0, 32, 4)]
                         ip = ipaddress.IPv6Address(":".join(chunks))
-                        if not ip.is_loopback and not ip.is_link_local and not ip.is_multicast:
+                        if (
+                            prefix_len == 64
+                            and not ip.is_loopback
+                            and not ip.is_link_local
+                            and not ip.is_multicast
+                        ):
                             net = ipaddress.IPv6Network(f"{ip}/{prefix_len}", strict=False)
                             if net not in networks:
                                 networks.append(net)
@@ -60,7 +68,7 @@ def is_local_client(
     client_ip: str | None,
     local_ipv6_subnets: list[ipaddress.IPv6Network] | None = None,
 ) -> bool:
-    """Détermine si l'adresse IP du client provient du réseau local (LAN / loopback / link-local / Tailscale / IPv6 LAN)."""
+    """Détermine si l'adresse IP du client provient du réseau local (LAN / loopback / link-local / IPv6 LAN)."""
     if not client_ip:
         return False
     try:
@@ -68,13 +76,10 @@ def is_local_client(
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
 
-        # 1. Loopback, réseaux privés RFC 1918 (10/8, 172.16/12, 192.168/16), ULA (fc00::/7), link-local
-        if ip.is_loopback or ip.is_private or ip.is_link_local:
+        if ip.is_loopback or ip.is_link_local:
             return True
-
-        # 2. Tailscale / CGNAT (100.64.0.0/10)
-        if isinstance(ip, ipaddress.IPv4Address) and ip in TAILSCALE_IPV4_NET:
-            return True
+        if isinstance(ip, ipaddress.IPv4Address):
+            return any(ip in net for net in PRIVATE_LAN)
 
         # 3. Client IPv6 connecté depuis le même sous-réseau local (/64) que le serveur
         if isinstance(ip, ipaddress.IPv6Address):
@@ -84,7 +89,7 @@ def is_local_client(
                 else get_local_interfaces_networks()
             )
             for net in subnets:
-                if ip in net:
+                if net.prefixlen == 64 and ip in net:
                     return True
 
         return False
@@ -319,7 +324,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
         <span class="filter-label" style="color:#7dd3fc;">🎚️ Fréquence</span>
         <div class="btn-group">
           <button id="fFocusAll" class="btn btn-sm btn-active" onclick="setFreqFocus(null,null,this)" title="Bande complète 2–150 Hz">Tout</button>
-          <button id="fFocusInfra" class="btn btn-sm" onclick="setFreqFocus(2.0,35.0,this)" title="Focus Infrasons & Battements lents 2-35 Hz">🔍 Infrasons (2–35 Hz)</button>
+          <button id="fFocusInfra" class="btn btn-sm" onclick="setFreqFocus(2.0,35.0,this)" title="Focus Infrasons & Battements lents 2-35 Hz">🔍 Bande basse (2–35 Hz)</button>
           <button id="fFocusHum" class="btn btn-sm" onclick="setFreqFocus(35.0,70.0,this)" title="Focus Hum / 50Hz & Résonance 53.7Hz">🔍 Hum (35–70 Hz)</button>
           <button id="fFocusHigh" class="btn btn-sm" onclick="setFreqFocus(70.0,150.0,this)" title="Focus Harmoniques & Machines 70-150Hz">🔍 Haut (70–150 Hz)</button>
         </div>
@@ -606,8 +611,9 @@ HTML_DASHBOARD = """<!DOCTYPE html>
     </div>
     
     <div id="snapMetricsBar" style="background:#0b1118; border:1px solid #1e293b; border-radius:6px; padding:8px 12px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:11px; font-family:monospace;">
-      <div><span style="color:#94a3b8;">Battements Infrasons (2–35 Hz) :</span> <span id="snapModInfra" style="color:#38bdf8; font-weight:bold;">--</span></div>
-      <div><span style="color:#94a3b8;">Battements Hum (35–70 Hz) :</span> <span id="snapModHum" style="color:#f59e0b; font-weight:bold;">--</span></div>
+      <div><span style="color:#94a3b8;">Modulation (2–35 Hz) :</span> <span id="snapModInfra" style="color:#38bdf8; font-weight:bold;">--</span></div>
+      <div><span style="color:#94a3b8;">Modulation (35–70 Hz) :</span> <span id="snapModHum" style="color:#f59e0b; font-weight:bold;">--</span></div>
+      <div>Modulation 70–150 Hz <span id="snapModHigh">--</span></div>
       <div><span style="color:#94a3b8;">Période dominante :</span> <span id="snapModPeriod" style="color:#4ade80; font-weight:bold;">--</span></div>
     </div>
 
@@ -615,7 +621,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
         <span style="font-size:11px; color:#94a3b8;">Zoom Fréq :</span>
         <button id="snapFocusAll" class="btn btn-sm btn-active" onclick="setSnapFocus(null,null,this)">Tout (0-150Hz)</button>
-        <button id="snapFocusInfra" class="btn btn-sm" onclick="setSnapFocus(2.0,35.0,this)">🔍 Infrasons (2–35 Hz)</button>
+        <button id="snapFocusInfra" class="btn btn-sm" onclick="setSnapFocus(2.0,35.0,this)">🔍 Bande basse (2–35 Hz)</button>
         <button id="snapFocusHum" class="btn btn-sm" onclick="setSnapFocus(35.0,70.0,this)">🔍 Hum (35–70 Hz)</button>
       </div>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
@@ -822,6 +828,7 @@ async function openSnapshotModal(discomfortId) {
   currentSnapshotData = null;
   document.getElementById('snapModInfra').textContent = '--';
   document.getElementById('snapModHum').textContent = '--';
+  document.getElementById('snapModHigh').textContent = '--';
   document.getElementById('snapModPeriod').textContent = '--';
   const peaksListEl = document.getElementById('snapPeaksList');
   if (peaksListEl) peaksListEl.textContent = 'Chargement du cliché HD...';
@@ -838,12 +845,13 @@ async function openSnapshotModal(discomfortId) {
     currentSnapshotData.id = discomfortId;
     document.getElementById('snapModInfra').textContent = (data.mod_infra_pct || 0) + '%';
     document.getElementById('snapModHum').textContent = (data.mod_hum_pct || 0) + '%';
-    document.getElementById('snapModPeriod').textContent = (data.mod_period_s ? data.mod_period_s + ' s' : 'Non périodique');
+    document.getElementById('snapModHigh').textContent = (data.mod_high_pct || 0) + '%';
+    document.getElementById('snapModPeriod').textContent = periodText(data);
 
     if (peaksListEl) {
       if (data.peaks && data.peaks.length > 0) {
         peaksListEl.innerHTML = data.peaks.map((p, idx) =>
-          `<span style="background:#1e293b; border:1px solid #334155; padding:2px 8px; border-radius:4px;"><b style="color:#fcd34d;">#${idx + 1}</b> ${p.freq_hz} Hz (${p.level_db} dB)</span>`
+          `<span style="background:#1e293b; border:1px solid #334155; padding:2px 8px; border-radius:4px;"><b style="color:#fcd34d;">#${idx + 1}</b> ${p.freq_hz} Hz (${p.level_db} dBFS · ${p.sensor==='air'?'micro':'piézo'})${p.near_mains?' ⚠ proche de 50 Hz':''}</span>`
         ).join(' ');
       } else {
         peaksListEl.textContent = 'Aucun pic spectral émergent marqué';
@@ -1085,14 +1093,16 @@ function copyCurrentSnapshotReport() {
     `Résolution: 30 secondes @ 100 ms / 0.49 Hz exact (FFT 2048)`,
     `----------------------------------------`,
     `INDICATEURS PHYSIQUES & PSYCHOACOUSTIQUES :`,
-    `- Taux de modulation Infrasons (2–35 Hz): ${d.mod_infra_pct || 0}%`,
+    `- Modulation (2–35 Hz): ${d.mod_infra_pct || 0}%`,
     `- Taux de modulation Hum (35–70 Hz): ${d.mod_hum_pct || 0}%`,
-    `- Période dominante de battement: ${d.mod_period_s ? d.mod_period_s + ' s' : 'Non périodique'}`,
+    `- Modulation 70–150 Hz ${d.mod_high_pct || 0}%`,
+    `- Comparaison ${sensorRise(d)}`,
+    `- Période dominante de modulation: ${periodText(d)}`,
     `----------------------------------------`,
     `PICS SPECTRAUX MAJEURS :`,
   ];
   if (d.peaks && d.peaks.length) {
-    d.peaks.forEach((p, i) => lines.push(`  #${i + 1} : ${p.freq_hz} Hz (${p.level_db} dB)`));
+    d.peaks.forEach((p, i) => lines.push(`  #${i + 1} : ${p.freq_hz} Hz (${p.level_db} dBFS · ${p.sensor==='air'?'micro':'piézo'})${p.near_mains?' ⚠ proche de 50 Hz':''}`));
   } else {
     lines.push(`  Aucun pic distinct identifié.`);
   }
@@ -1114,6 +1124,34 @@ function addDiscTag(tag) {
   input.focus();
 }
 
+let writeToken = '';
+async function postLocal(url, options) {
+  const send = () => {
+    const headers = new Headers(options.headers);
+    if (writeToken) headers.set('Authorization', 'Bearer ' + writeToken);
+    return fetch(url, {...options, headers, redirect: 'error'});
+  };
+  let response = await send();
+  if (response.status === 401) {
+    writeToken = (prompt("Jeton d’écriture BruitTrack") || '').trim();
+    if (writeToken) response = await send();
+    if (response.status === 401) writeToken = '';
+  }
+  return response;
+}
+function escapeLabel(value) {
+  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+function sensorRise(d) {
+  if (!d.rise_db) return 'Référence indisponible';
+  const meaning = {air:'Hausse plus forte au micro',struct:'Hausse plus forte au piézo',both:'Hausses comparables',unknown:'Hausse non concluante'};
+  return (meaning[d.dominant_ch] || 'Indéterminé') + ' · ' + d.reference_hz + ' Hz · micro ' + d.rise_db.air + ' dB · piézo ' + d.rise_db.structure + ' dB';
+}
+function periodText(d) {
+  if (!d.complete) return 'Mesure indisponible';
+  if (!d.mod_period_s) return 'Aucune modulation retenue';
+  return d.mod_period_s + ' s · ' + (d.mod_sensor === 'air' ? 'micro' : 'piézo') + ' à ' + d.mod_center_hz + ' Hz';
+}
 async function submitDiscomfort() {
   const radios = document.getElementsByName('discLevel');
   let level = 3;
@@ -1121,7 +1159,7 @@ async function submitDiscomfort() {
   const note = (document.getElementById('discNote').value || '').trim();
 
   try {
-    const res = await fetch('/api/discomfort', {
+    const res = await postLocal('/api/discomfort', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ level: level, note: note, t0: Date.now() / 1000 })
@@ -1148,7 +1186,7 @@ async function deleteDiscomfort(id) {
   }
   if (!confirm('Supprimer ce signalement de gêne ?')) return;
   try {
-    const res = await fetch('/api/discomfort/' + id + '/delete', { method: 'POST' });
+    const res = await postLocal('/api/discomfort/' + id + '/delete', { method: 'POST' });
     if (res.ok) {
       if (selectedDiscomfort && selectedDiscomfort.id === id) closeDiscomfortBanner();
       await fetchDiscomfortLogs();
@@ -1182,12 +1220,12 @@ function closeDiscomfortBanner() {
 }
 
 function getCorrelatedClustersForLog(l) {
-  if (l && l.correlated_clusters && l.correlated_clusters.length > 0) {
+  if (l && Array.isArray(l.correlated_clusters)) {
     return l.correlated_clusters;
   }
   if (eventsData && eventsData.length > 0 && l && l.t0) {
     const t0 = l.t0;
-    const evNear = eventsData.filter(e => e.t0 >= t0 - 300 && e.t0 <= t0 + 300 && e.cluster != null);
+    const evNear = eventsData.filter(e => e.t0 + (e.dur || 0) > t0 - 300 && e.t0 <= t0 + 300 && e.cluster != null);
     const groups = {};
     evNear.forEach(e => {
       const cid = e.cluster;
@@ -1242,7 +1280,7 @@ function renderDiscomfortBanner(d) {
 
   // Corrélation avec les événements dans +/- 5 min
   const t0 = d.t0;
-  const evNear = (eventsData || []).filter(e => e.t0 >= t0 - 300 && e.t0 <= t0 + 300);
+  const evNear = (eventsData || []).filter(e => e.t0 + (e.dur || 0) > t0 - 300 && e.t0 <= t0 + 300);
   const totalNear = evNear.length;
   const legalNear = evNear.filter(e => e.over_legal).length;
   let maxEmerg = 0, peakHz = 0;
@@ -1256,7 +1294,7 @@ function renderDiscomfortBanner(d) {
   if (clList.length > 0) {
     clHtml = '<br/><span style="color:#94a3b8;">Clusters : </span>' + clList.map(c => {
       const col = getClusterColor(c.cluster_id);
-      const lbl = c.label ? ` (${c.label})` : '';
+      const lbl = c.label ? ` (${escapeLabel(c.label)})` : '';
       return `<span class="badge badge-cluster" style="background:${col}22; color:${col}; border:1px solid ${col}55; cursor:pointer;" onclick="filterByCluster(${c.cluster_id})" title="Cluster #${c.cluster_id} : ${c.count} evts, fréq moy ${c.avg_freq} Hz, émergence +${c.max_emergence} dB">#${c.cluster_id}${lbl} (${c.count}× · ${c.avg_freq}Hz)</span>`;
     }).join(' ');
   }
@@ -1271,7 +1309,7 @@ function renderDiscomfortBanner(d) {
   const statBeatEl = document.getElementById('bannerStatBeating');
   if (statBeatEl) {
     if (d.has_snapshot) {
-      statBeatEl.innerHTML = `Infrasons (2-35Hz): <b>${d.mod_infra_pct || 0}%</b> · Hum (35-70Hz): <b>${d.mod_hum_pct || 0}%</b><br/>Rythme dominant: <span style="color:#4ade80; font-weight:bold;">${d.mod_period_s ? d.mod_period_s + 's' : 'Continu / Non pulsé'}</span>`;
+      statBeatEl.innerHTML = `Bande basse (2-35Hz): <b>${d.mod_infra_pct || 0}%</b> · Hum (35-70Hz): <b>${d.mod_hum_pct || 0}%</b> · 70–150 Hz <b>${d.mod_high_pct || 0}%</b><br/>Rythme dominant: <span style="color:#4ade80; font-weight:bold;">${periodText(d)}</span>`;
     } else {
       statBeatEl.innerHTML = `<span style="color:#94a3b8;">Cliché HD non disponible pour ce signalement</span>`;
     }
@@ -1280,7 +1318,7 @@ function renderDiscomfortBanner(d) {
   const statChanEl = document.getElementById('bannerStatChannel');
   if (statChanEl) {
     if (d.has_snapshot) {
-      const chStr = d.dominant_ch === 'air' ? '🎤 Principalement Aérien (Micro IN1)' : (d.dominant_ch === 'struct' ? '🧱 Principalement Structurel (Piézo IN2)' : '⚖️ Mixte Air & Structure');
+      const chStr = sensorRise(d);
       const peakStr = d.peak_freq_hz ? ` · Crête: <b>${d.peak_freq_hz} Hz</b>` : '';
       statChanEl.innerHTML = `<b>${chStr}</b>${peakStr}`;
     } else {
@@ -1324,16 +1362,17 @@ function copyCurrentDiscomfortReport() {
     const clStr = clList.map(c => `#${c.cluster_id}${c.label ? ' (' + c.label + ')' : ''} (${c.count} evts, ~${c.avg_freq} Hz, max +${c.max_emergence} dB)`).join(', ');
     lines.push(`- Clusters corrélés: ${clStr}`);
   } else {
-    lines.push(`- Clusters corrélés: Aucun (nuisance continue ou infrason pur)`);
+    lines.push(`- Clusters corrélés: Aucun dans la fenêtre`);
   }
   if (d.has_snapshot) {
     lines.push(`----------------------------------------`);
     lines.push(`ANALYSE PHYSIQUE HAUTE DÉFINITION (30s @ 100ms / 0.49Hz) :`);
-    lines.push(`- Modulation Infrasons (2-35 Hz): ${d.mod_infra_pct || 0}%`);
+    lines.push(`- Modulation (2-35 Hz): ${d.mod_infra_pct || 0}%`);
     lines.push(`- Modulation Hum (35-70 Hz): ${d.mod_hum_pct || 0}%`);
-    lines.push(`- Période des battements: ${d.mod_period_s ? d.mod_period_s + ' s' : 'Non pulsé'}`);
-    lines.push(`- Canal dominant: ${d.dominant_ch || 'Non déterminé'}`);
-    if (d.peak_freq_hz) lines.push(`- Fréquence dominante: ${d.peak_freq_hz} Hz`);
+    lines.push(`- Modulation 70–150 Hz ${d.mod_high_pct || 0}%`);
+    lines.push(`- Période des modulations: ${periodText(d)}`);
+    lines.push(`- Comparaison à la référence: ${sensorRise(d)}`);
+    if (d.peak_freq_hz) lines.push(`- Raie la plus contrastée: ${d.peak_freq_hz} Hz`);
   }
   lines.push(`========================================`);
 
@@ -1381,11 +1420,14 @@ function renderDiscomfortTable() {
     if (l.has_snapshot) {
       const badges = [];
       if (l.mod_infra_pct > 15) badges.push(`<span class="badge" style="background:#0284c7; color:white;" title="Modulation Infrasons 2-35 Hz">🌊 Infra ${l.mod_infra_pct}%</span>`);
+      if (l.mod_high_pct > 15) badges.push(`<span class="badge">70–150 Hz ${l.mod_high_pct}%</span>`);
       if (l.mod_hum_pct > 15) badges.push(`<span class="badge" style="background:#eab308; color:black; font-weight:bold;" title="Modulation Hum 35-70 Hz">⚡ Hum ${l.mod_hum_pct}%</span>`);
       if (l.mod_period_s) badges.push(`<span class="badge" style="background:#10b981; color:black; font-weight:bold;" title="Période dominante">🥁 ${l.mod_period_s}s</span>`);
-      if (l.dominant_ch === 'air') badges.push(`<span class="badge" style="background:#8b5cf6; color:white;" title="Micro Aérien dominant">🎤 Air</span>`);
-      else if (l.dominant_ch === 'struct') badges.push(`<span class="badge" style="background:#f97316; color:white;" title="Capteur Piézo Structurel dominant">🧱 Struct</span>`);
-      if (l.peak_freq_hz) badges.push(`<span class="badge" style="background:#334155; color:#93c5fd;" title="Pic fréquentiel dominant">🎯 ${l.peak_freq_hz} Hz</span>`);
+      if (l.dominant_ch === 'air') badges.push(`<span class="badge" style="background:#8b5cf6; color:white;" title="Hausse plus forte au micro">🎤 Air</span>`);
+      else if (l.dominant_ch === 'struct') badges.push(`<span class="badge" style="background:#f97316; color:white;" title="Hausse plus forte au piézo">🧱 Struct</span>`);
+      if (l.near_mains) badges.push('<span class="badge">⚠ 49–51 Hz</span>');
+      if (!l.complete) badges.push('<span class="badge">Analyse indisponible</span>');
+      if (l.peak_freq_hz) badges.push(`<span class="badge" style="background:#334155; color:#93c5fd;" title="Raie la plus contrastée">🎯 ${l.peak_freq_hz} Hz</span>`);
       if (!badges.length) badges.push(`<span class="badge" style="background:#1e293b; color:#38bdf8;">HD 30s</span>`);
       profileBadges = badges.join(' ');
     } else {
@@ -1398,8 +1440,8 @@ function renderDiscomfortTable() {
     if (clList.length > 0) {
       clustersHtml = clList.map(c => {
         const col = getClusterColor(c.cluster_id);
-        const lbl = c.label ? ` <small style="opacity:0.8;">(${c.label})</small>` : '';
-        return `<span class="badge badge-cluster" style="background:${col}22; color:${col}; border:1px solid ${col}55; cursor:pointer;" onclick="filterByCluster(${c.cluster_id})" title="Cluster #${c.cluster_id} : ${c.count} événement(s), fréq moy ${c.avg_freq} Hz, émergence max +${c.max_emergence} dB${c.label ? ' - ' + c.label : ''}">#${c.cluster_id}${lbl} <small style="opacity:0.85;">(${c.count}× · ${c.avg_freq}Hz)</small></span>`;
+        const lbl = c.label ? ` <small style="opacity:0.8;">(${escapeLabel(c.label)})</small>` : '';
+        return `<span class="badge badge-cluster" style="background:${col}22; color:${col}; border:1px solid ${col}55; cursor:pointer;" onclick="filterByCluster(${c.cluster_id})" title="Cluster #${c.cluster_id} : ${c.count} événement(s), fréq moy ${c.avg_freq} Hz, émergence max +${c.max_emergence} dB${c.label ? ' - ' + escapeLabel(c.label) : ''}">#${c.cluster_id}${lbl} <small style="opacity:0.85;">(${c.count}× · ${c.avg_freq}Hz)</small></span>`;
       }).join(' ');
     } else {
       clustersHtml = '<span style="color:#64748b; font-size:11px;" title="Aucun événement détecté dans les ±5 min">Aucun</span>';
@@ -1763,7 +1805,7 @@ async function triageCluster(clusterId, flags) {
   }
   const label = prompt("Label du cluster (optionnel)", "") ?? "";
   try {
-    const res = await fetch(`/api/clusters/${clusterId}/triage`, {
+    const res = await postLocal(`/api/clusters/${clusterId}/triage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ flags, label })
@@ -2668,11 +2710,11 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         auth_header = self.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
-            if token == expected_token:
+            if hmac.compare_digest(token.encode(), expected_token.encode()):
                 return True
         # Check X-API-Key: <token>
         api_key_header = self.headers.get("X-API-Key", "").strip()
-        if api_key_header == expected_token:
+        if hmac.compare_digest(api_key_header.encode(), expected_token.encode()):
             return True
         self._send_json({"error": "Non autorisé (authentification requise)"}, status=401)
         return False
@@ -2682,7 +2724,7 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
 
@@ -2710,6 +2752,7 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -2945,6 +2988,17 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if not self._check_auth():
+            return
+        origin = self.headers.get("Origin")
+        if (
+            self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}
+            or origin
+            and origin
+            not in {f"{scheme}://{self.headers.get('Host', '')}" for scheme in ("http", "https")}
+        ):
+            self._send_json({"error": "Origine refusée"}, status=403)
+            return
         if path == "/api/discomfort":
             content_length_hdr = self.headers.get("Content-Length")
             if content_length_hdr is None:
@@ -2957,52 +3011,55 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
                     return
                 body = self.rfile.read(content_length).decode("utf-8-sig")
                 payload = json.loads(body)
-                level = int(payload.get("level", 3))
+                if not isinstance(payload, dict) or "snapshot" in payload:
+                    self._send_json(
+                        {"error": "Déclaration invalide, capture côté serveur uniquement"},
+                        status=400,
+                    )
+                    return
+                level = payload.get("level", 3)
+                if type(level) is not int or not 1 <= level <= 5:
+                    self._send_json({"error": "Niveau de gêne invalide"}, status=400)
+                    return
                 note = str(payload.get("note", ""))
                 t0 = float(payload.get("t0", time.time()))
+                if not math.isfinite(t0) or not 0 <= t0 < 253402300800:
+                    self._send_json({"error": "Horodatage invalide"}, status=400)
+                    return
                 log_id = self.store.log_discomfort(t0=t0, level=level, note=note)
 
-                # Capture snapshot if engine is attached or payload has snapshot
-                snapshot_data = payload.get("snapshot")
-                sdir = Path(self.config.storage.snapshots_dir)
-                sdir.mkdir(parents=True, exist_ok=True)
-                if snapshot_data:
-                    self.store.save_discomfort_snapshot(
-                        log_id, snapshot_data, snapshots_dir=self.config.storage.snapshots_dir
-                    )
-                elif hasattr(self.server, "engine") and getattr(self.server, "engine", None):
-                    try:
-                        self.server.engine.capture_discomfort_snapshot(log_id)
-                    except Exception as e:
-                        logger.warning(
-                            "Could not capture live snapshot for discomfort %s: %s", log_id, e
-                        )
-                else:
-                    # Multi-process IPC: write trigger file for capture engine process
-                    req_file = sdir / f"req_{log_id}.trigger"
-                    try:
-                        req_file.write_text(str(log_id), encoding="utf-8")
-                        # Wait up to 600 ms for capture engine to write the snapshot
-                        for _ in range(12):
-                            time.sleep(0.05)
-                            if (sdir / f"snap_{log_id}.npz").is_file():
-                                break
-                    except Exception as e:
-                        logger.warning("Error writing snapshot trigger: %s", e)
-
-                has_snap = (
-                    Path(self.config.storage.snapshots_dir) / f"snap_{log_id}.npz"
-                ).is_file()
-                self._send_json({"ok": True, "id": log_id, "has_snapshot": has_snap})
-                return
             except Exception as e:
                 logger.error("Error creating discomfort log: %s", e)
                 self._send_json({"error": "Erreur enregistrement gêne"}, status=400)
                 return
 
+            # The declaration is committed. A failed attachment must not prompt a retry.
+            has_snap = False
+            try:
+                sdir = Path(self.config.storage.snapshots_dir)
+                sdir.mkdir(parents=True, exist_ok=True)
+                target = sdir / f"snap_{log_id}.json"
+                if getattr(self.server, "engine", None):
+                    self.server.engine.capture_discomfort_snapshot(log_id)
+                else:
+                    req_file = sdir / f"req_{log_id}.trigger"
+                    req_file.write_text(str(log_id), encoding="utf-8")
+                    for _ in range(12):
+                        time.sleep(0.05)
+                        if target.is_file():
+                            break
+                has_snap = target.is_file()
+            except Exception as e:
+                logger.warning("Capture indisponible pour la gêne %s (%s)", log_id, e)
+            self._send_json({"ok": True, "id": log_id, "has_snapshot": has_snap})
+            return
+
         if path.startswith("/api/discomfort/") and path.endswith("/delete"):
             try:
                 parts = path.strip("/").split("/")
+                if len(parts) != 4 or not parts[2].isdecimal():
+                    self._send_json({"error": "Identifiant de gêne invalide"}, status=400)
+                    return
                 log_id = int(parts[2])
                 ok = self.store.delete_discomfort_log(
                     log_id, snapshots_dir=self.config.storage.snapshots_dir
@@ -3015,8 +3072,6 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
                 return
 
         if path.startswith("/api/clusters/") and path.endswith("/triage"):
-            if not self._check_auth():
-                return
             try:
                 parts = path.strip("/").split("/")
                 if (

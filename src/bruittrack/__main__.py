@@ -448,7 +448,9 @@ def cmd_discomfort_logs(args: argparse.Namespace) -> int:
         db_path=config.storage.db_path,
         batch_size=config.storage.batch_size,
     )
-    logs = store.get_discomfort_logs(since=args.since, limit=args.limit)
+    logs = store.get_discomfort_logs(
+        since=args.since, limit=args.limit, snapshots_dir=config.storage.snapshots_dir
+    )
     if args.json:
         print(json.dumps(logs, indent=2))
     else:

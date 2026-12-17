@@ -15,7 +15,7 @@ Dans un logement ou un local professionnel, objectiver et faire cesser une nuisa
 
 ### Ce que fait le système :
 1. **Surveillance continue 24/7 & Détection en temps réel** : Analyse le spectre sonore basse fréquence 10 fois par seconde (blocs de 100 ms) et calcule en temps réel le niveau de fond habituel. Tout événement dépassant le plancher de bruit de plus de 10 dB est automatiquement détecté et chronométré.
-2. **Double écoute synchronisée (Air + Structure)** : En couplant un microphone aérien et un capteur de vibration piézoélectrique de contact, BruitTrack détermine si le bruit provient de l'air ou de la structure du bâtiment et calcule le décalage temporel d'arrivée.
+2. **Double écoute synchronisée (Air + Structure)**. BruitTrack suit le microphone et le piézo, puis compare les variations de chaque canal à sa propre référence.
 3. **Identification et regroupement des sources (Clustering)** : Chaque événement reçoit une empreinte spectrale compacte de 16 octets. Le système regroupe automatiquement les bruits récurrents par signature identique (ex. *Cluster #1 : Compresseur s'enclenchant toutes les 45 min*, *Cluster #3 : Résonance à 41 Hz*).
 4. **Journal des gênes ressenties & Clichés HD** : En cas de nuisance ressentie, l'habitant consigne l'instant en 1 clic. Le système capture immédiatement 30 secondes d'audio HD non compressé pour analyse détaillée et corrèle le ressenti avec les clusters sonores actifs.
 5. **Qualification légale automatique (CSP Art. R1336-7)** : Évalue automatiquement chaque émergence selon les critères officiels du Code de la santé publique (période diurne/nocturne, durée cumulée, correctifs légaux) et génère des rapports d'infraction.
@@ -36,10 +36,7 @@ Le système s'articule autour d'une station de mesure autonome, économique et s
 
 > [!NOTE]
 > **Pourquoi analyser systématiquement les deux canaux ensemble ?**
-> La corrélation croisée inter-canaux (calculée à $\pm 8\text{ ms}$) et le ratio d'énergie Air vs Structure permettent de localiser l'origine de la gêne :
-> * Émergence dominante sur **IN1 (Air)** $\to$ Bruit transmis par voie aérienne (rue, fenêtre, voisinage direct).
-> * Émergence dominante sur **IN2 (Piézo)** $\to$ Bruit transmis par voie solidienne (moteur/pompe fixé au bâtiment, tuyauterie, dalle).
-> * Émergence sur les deux canaux $\to$ Phénomène combiné ou couplage mécano-acoustique fort.
+> Les deux capteurs ont des sensibilités différentes. Le délai entre les canaux et leurs variations relatives aident à décrire le signal. Ils ne suffisent pas à déterminer le trajet du bruit ou à identifier une machine.
 
 ---
 
@@ -229,8 +226,8 @@ Pour corréler les ressentis physiques (nausées, vibrations, acouphènes, réve
 2. **Déclenchement IPC de cliché HD** : Le démon de capture sauvegarde immédiatement 30 secondes d'audio haute résolution non compressé (`snapshots/snap_<id>.npz` et `.wav`).
 3. **Analyse spectrale dédiée** :
    - Profil spectral FFT 1D détaillé.
-   - Diagnostic psychoacoustique automatique.
-   - Exclusion systématique de l'artefact 50 Hz secteur sur le capteur piézo.
+   - Mesure des modulations et recherche de raies proches sur chaque canal.
+   - Signalement des raies proches du secteur entre 49 et 51 Hz, conservées sur les deux canaux.
 
 ---
 
@@ -311,7 +308,7 @@ retention_days = 365
 [viz]
 host = "127.0.0.1"
 port = 8760
-# auth_token = "secret"     # Protection optionnelle du triage
+# auth_token = "secret"     # Protection optionnelle de toutes les écritures HTTP
 ```
 
 ---
@@ -358,3 +355,23 @@ Dans chaque ligne, `air` désigne le micro et `structure` le piézo. Chaque capt
 - `beats` donne les paires candidates, leur écart et la période théorique. Si `envelope_hz` vaut `null`, la modulation attendue n’a pas été corroborée. Une concordance reste compatible avec plusieurs mécanismes, dont une modulation d’amplitude d’une seule source.
 
 Les réglages de `[tracking]` sont indépendants de `[rotation]` et de la production des spectres ordinaires. Par défaut, le programme conserve jusqu’à 20 raies et 20 paires par capteur entre les bornes DSP (2 à 150 Hz). Il cherche des modulations de 0,33 à 2 Hz (environ 0,5 à 3 s), de profondeur minimale 12 %. Les modulations sans raie identifiable ou hors de cette plage peuvent donc échapper au suivi. La rétention reprend `[spectrum].retention_days`. Aucun son supplémentaire n’est conservé.
+
+### Déclarations, extraits et historique
+
+Le tableau de bord demande un extrait au démon pour chaque nouvelle déclaration web. Le serveur lit les données de ses propres capteurs et refuse les données audio jointes à un POST. Le journal regroupe les événements qui recouvrent la fenêtre de cinq minutes de part et d’autre de la déclaration, y compris ceux commencés juste avant. Ce regroupement indique une coïncidence temporelle.
+
+La mesure sur une fenêtre complète de 30 s reprend le suivi spectral continu. Une perte de blocs interrompt la fenêtre. La période affichée appartient à la modulation la plus profonde retenue, avec le capteur et la fréquence de la raie associée. La valeur zéro dans les champs de modulation signifie qu’aucune modulation n’a franchi les critères. Vérifier aussi `complete` avant toute interprétation. Les données détaillées sont dans `sensors.air` et `sensors.structure`. L’indicateur `near_mains` signale la proximité de 50 Hz sans préjuger de la source.
+
+Pour chaque raie et chaque canal, la hausse en dB compare la médiane des maxima de 5 s du cliché à celle des 60 minutes entre −65 et −5 min, dans la même bande du spectre. Plusieurs raies peuvent partager une bande. Au moins 30 minutes comparables sont nécessaires. Les médianes de référence aux limites de quantification sont écartées. La bande de comparaison affichée est celle de la plus forte hausse retenue sur une raie avec deux références disponibles. À partir de 3 dB de hausse, une différence d’au moins 3 dB entre variations distingue le canal le plus renforcé. Ce sont des repères descriptifs internes.
+
+Pour recalculer les anciens indicateurs dans un répertoire séparé, utiliser la configuration associée à la base et aux extraits.
+
+```sh
+.venv/bin/python -m bruittrack.reanalyze --config config.toml resultats > bilan.jsonl
+```
+
+La commande ouvre la base en lecture seule. Elle applique les intervalles du fichier de cadence vérifié et analyse les 30 dernières secondes après conversion si nécessaire. Examiner les erreurs de chaque ligne avant de placer les fichiers `snap_<id>.v2.json` validés dans le répertoire des extraits de cette même base. Leur retrait rétablit les fichiers originaux. Les anciennes estimations non recalculées ne sont pas présentées comme des mesures validées. Les WAV et NPZ originaux restent inchangés.
+
+### Accès en écriture
+
+Les écritures HTTP sont limitées aux adresses de boucle locale, lien local, IPv4 privées RFC 1918 et préfixes IPv6 /64 présents sur le serveur. Les adresses de l’espace partagé CGNAT ne sont plus automatiquement admises. L’interface refuse les écritures provenant d’une autre origine. Si `viz.auth_token` ou `BRUITTRACK_AUTH_TOKEN` est défini, toutes les écritures exigent le jeton Bearer ou X-API-Key. Le navigateur le demande à la première écriture et le conserve uniquement en mémoire dans la page. Les lectures restent accessibles aux clients qui peuvent joindre le service. Restreindre l’accès réseau au tableau de bord aux personnes autorisées.

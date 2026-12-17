@@ -34,11 +34,16 @@ def _peaks(spec: np.ndarray, cfg: Config) -> list[tuple[int, int, int]]:
     offsets = np.arange(15, 251, 5)
     neighbors = ids[:, None] + np.r_[-offsets, offsets]
     contrast = db[ids] - np.median(db[neighbors.clip(0, len(db) - 1)], axis=1)
-    # Reject remote Hann sidelobes of strong isolated tones.
-    near = ids[:, None] + np.arange(-100, 101, 2)
-    strongest = db[near.clip(0, len(db) - 1)].max(axis=1)
+    # Hann sidelobes fall as 1/(pi*k*(k^2-1)) at k native bins.
+    # Check strong lines beyond the local median window too. Allow 6 dB
+    # for the sampled peak position and overlapping sidelobes.
+    clean = np.ones(len(ids), dtype=bool)
+    for anchor in ids[np.argsort(-db[ids])[: cfg.tracking.max_peaks]]:
+        k = np.maximum(2.0, abs(ids - anchor) * GRID_HZ * WINDOW - 0.5)
+        limit = db[anchor] + 6 - 20 * np.log10(np.pi * k * (k**2 - 1))
+        clean &= db[ids] > limit
     threshold = cfg.tracking.contrast_db
-    valid = (contrast >= threshold) & (strongest - db[ids] < 30)
+    valid = (contrast >= threshold) & clean
     # Allow a weaker companion only near a strong, comparable-level line.
     for anchor in ids[valid & (contrast >= threshold + 3)]:
         delta = abs(ids - anchor) * GRID_HZ
@@ -47,7 +52,7 @@ def _peaks(spec: np.ndarray, cfg: Config) -> list[tuple[int, int, int]]:
             & (delta >= cfg.tracking.min_rate_hz)
             & (delta <= cfg.tracking.max_rate_hz)
             & (abs(db[ids] - db[anchor]) <= 12)
-            & (strongest - db[ids] < 30)
+            & clean
         )
     order = np.argsort(-contrast)
     return [
@@ -103,7 +108,8 @@ def _modulations(
             a[rows, idx] >= cfg.min_depth_pct * 2 / 3
         )
     result = []
-    for i in np.argsort(-depth):
+    # Equivalent overlapping bands should report the carrier, not a sideband.
+    for i in np.lexsort((-levels, -np.rint(depth))):
         if good[i] and not any(
             abs(centers[i] - centers[j]) <= cfg.max_rate_hz and abs(idx[i] * 10 - rate) <= 30
             for j, rate, _ in result
@@ -167,7 +173,10 @@ def decode(data: bytes) -> dict[str, Any]:
         mods = read(MOD, m)
         pairs = read(PAIR, b)
         result[sensor] = {
-            "peaks": [{"hz": f / 100, "dbfs": x, "contrast_db": c} for f, x, c in peaks],
+            "peaks": [
+                {"hz": f / 100, "dbfs": x, "contrast_db": c, "near_mains": 4900 <= f <= 5100}
+                for f, x, c in peaks
+            ],
             "modulations": [
                 {
                     "center_hz": peaks[i][0] / 100,

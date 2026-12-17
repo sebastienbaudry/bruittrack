@@ -662,10 +662,14 @@ def test_is_local_client_detection() -> None:
     assert is_local_client("::ffff:192.168.1.30") is True
 
     # Tailscale / Carrier-Grade NAT (RFC 6598)
-    assert is_local_client("100.64.0.1") is True
-    assert is_local_client("100.100.1.2") is True
-    assert is_local_client("100.127.255.254") is True
+    assert is_local_client("100.64.0.1") is False
+    assert is_local_client("100.100.1.2") is False
+    assert is_local_client("100.127.255.254") is False
 
+    assert not is_local_client("fd00::7")
+    assert not is_local_client(
+        "2a01:cb05:8593:600::5", [ipaddress.IPv6Network("2a01:cb05:8593::/48")]
+    )
     # IPv6 GUA local subnet match
     local_subnets = [ipaddress.IPv6Network("2a01:cb05:8593:600::/64")]
     assert (

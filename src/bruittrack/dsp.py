@@ -16,6 +16,8 @@ from typing import Any
 
 import numpy as np
 
+from bruittrack.config import Config
+
 try:  # optional fast path — see docs/decision-log.md
     from scipy.signal import sosfilt
 
@@ -142,7 +144,11 @@ class DspPipeline:
         freq_max: float = 150.0,
         ema_alpha: float = 0.5,
         lp_cutoff_hz: float = 400.0,
+        config: Config | None = None,
     ) -> None:
+        self.config = config or Config()
+        if config is None:
+            self.config.dsp.freq_max = freq_max
         self.sample_rate = sample_rate
         self.decimation = decimation
         self.fs_low = sample_rate / decimation
@@ -189,15 +195,7 @@ class DspPipeline:
         self.psd_ring_30s_ch2 = np.zeros((self.snapshot_ticks, self.n_bins), dtype=np.float32)
         self.ring_tick_count = 0
 
-        # AM / Beating detector buffers (last 30 ticks = 3.0 s)
-        self.beating_history_len = 30
-        self.rms_infra_hist = np.zeros(self.beating_history_len, dtype=np.float32)
-        self.rms_hum_hist = np.zeros(self.beating_history_len, dtype=np.float32)
-        self.rms_full_hist = np.zeros(self.beating_history_len, dtype=np.float32)
-
-        # Sub-band bin masks
-        self.infra_mask = (self.freqs >= 2.0) & (self.freqs <= 35.0)
-        self.hum_mask = (self.freqs > 35.0) & (self.freqs <= 70.0)
+        self.snapshot_filled = 0
 
     def reset(self) -> None:
         """Reset internal buffers and filter states."""
@@ -207,9 +205,7 @@ class DspPipeline:
         self.psd_ring_30s_ch1.fill(0.0)
         self.psd_ring_30s_ch2.fill(0.0)
         self.ring_tick_count = 0
-        self.rms_infra_hist.fill(0.0)
-        self.rms_hum_hist.fill(0.0)
-        self.rms_full_hist.fill(0.0)
+        self.snapshot_filled = 0
         self.psd_smooth1 = None
         self.psd_smooth2 = None
 
@@ -280,70 +276,19 @@ class DspPipeline:
         self.psd_ring_30s_ch2[-1, :] = self.psd_smooth2
         self.ring_tick_count += 1
 
-        # 7. Update Beating & Modulation metrics (3.0 s window)
-        power1 = 10.0 ** (self.psd_smooth1 / 10.0)
-        power2 = 10.0 ** (self.psd_smooth2 / 10.0)
-        clean_power2 = power2.copy()
-        clean_power2[(self.freqs >= 49.0) & (self.freqs <= 51.0)] = (
-            0.0  # Ignorer parasite 50 Hz piézo
-        )
-        tot_power = power1 + clean_power2
-
-        rms_infra = (
-            float(np.sqrt(np.mean(tot_power[self.infra_mask]) + 1e-12))
-            if np.any(self.infra_mask)
-            else 0.0
-        )
-        rms_hum = (
-            float(np.sqrt(np.mean(tot_power[self.hum_mask]) + 1e-12))
-            if np.any(self.hum_mask)
-            else 0.0
-        )
-        rms_full = float(np.sqrt(np.mean(tot_power) + 1e-12))
-
-        self.rms_infra_hist = np.roll(self.rms_infra_hist, -1)
-        self.rms_hum_hist = np.roll(self.rms_hum_hist, -1)
-        self.rms_full_hist = np.roll(self.rms_full_hist, -1)
-        self.rms_infra_hist[-1] = rms_infra
-        self.rms_hum_hist[-1] = rms_hum
-        self.rms_full_hist[-1] = rms_full
-
+        self.snapshot_filled = min(self.snapshot_samples, self.snapshot_filled + n_low)
         return self.psd_smooth1.copy(), self.psd_smooth2.copy()
 
-    def compute_beating_metrics(self) -> dict[str, float]:
-        """Calculer les indices d'instabilité / battements d'amplitude (0.5–3 s)."""
-        valid_len = min(self.ring_tick_count, self.beating_history_len)
-        if valid_len < 10:
-            return {"mod_infra_pct": 0.0, "mod_hum_pct": 0.0, "mod_period_s": 0.0}
+    def compute_beating_metrics(self) -> dict[str, Any]:
+        """Require a complete stereo window, including after an input gap."""
+        from bruittrack.snapshot_metrics import analyze
 
-        def calc_depth(hist: np.ndarray) -> float:
-            sub = hist[-valid_len:]
-            mn = float(np.mean(sub))
-            if mn <= 1e-9:
-                return 0.0
-            depth = (float(np.max(sub)) - float(np.min(sub))) / mn * 100.0
-            return float(np.clip(depth, 0.0, 100.0))
-
-        mod_infra = calc_depth(self.rms_infra_hist)
-        mod_hum = calc_depth(self.rms_hum_hist)
-
-        # Estimation de la période de battement dominante via autocorrélation
-        sub_env = self.rms_infra_hist[-valid_len:] - float(
-            np.mean(self.rms_infra_hist[-valid_len:])
+        return analyze(
+            self.audio_ring_30s,
+            self.fs_low,
+            self.config,
+            self.snapshot_filled == self.snapshot_samples,
         )
-        autocorr = np.correlate(sub_env, sub_env, mode="full")
-        half = autocorr[len(sub_env) - 1 :]
-        period_s = 0.0
-        if len(half) > 6:
-            peak_lag = 5 + int(np.argmax(half[5:])) if len(half) > 5 else 0
-            if peak_lag > 0 and half[peak_lag] > 0.3 * (half[0] + 1e-9):
-                period_s = round(peak_lag * 0.1, 2)
-
-        return {
-            "mod_infra_pct": round(mod_infra, 1),
-            "mod_hum_pct": round(mod_hum, 1),
-            "mod_period_s": period_s,
-        }
 
     def get_snapshot(self) -> dict[str, Any]:
         """Obtenir un instantané haute définition (30s audio @ 1kHz + 300 PSD ticks @ 0.49 Hz)."""
@@ -355,9 +300,7 @@ class DspPipeline:
             "audio": self.audio_ring_30s.copy(),
             "psd_ch1": self.psd_ring_30s_ch1.copy(),
             "psd_ch2": self.psd_ring_30s_ch2.copy(),
-            "mod_infra_pct": beating["mod_infra_pct"],
-            "mod_hum_pct": beating["mod_hum_pct"],
-            "mod_period_s": beating["mod_period_s"],
+            **beating,
         }
 
 

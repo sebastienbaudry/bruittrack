@@ -120,7 +120,7 @@ host = "127.0.0.1"
 # Port d'écoute du serveur web
 port = 8760
 
-# Jeton d'authentification optionnel pour sécuriser les modifications (POST /triage)
+# Jeton d'authentification optionnel pour sécuriser toutes les écritures HTTP (triage, création et suppression de gênes)
 # auth_token = "mon-jeton-secret"
 
 [rotation]

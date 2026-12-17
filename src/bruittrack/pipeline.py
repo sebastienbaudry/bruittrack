@@ -50,6 +50,7 @@ class Engine:
 
         # DSP Pipeline
         self.dsp = DspPipeline(
+            config=config,
             sample_rate=config.audio.sample_rate,
             decimation=config.audio.decimation,
             n_seg=config.dsp.n_seg,
@@ -153,6 +154,24 @@ class Engine:
                 zeros = np.zeros(self.dsp.n_bins, dtype=np.float32)
                 return zeros, zeros, zeros, zeros, []
             self._check_capture_health()
+
+        # All entry points must discard partial measurements across an input gap.
+        invalid = not np.isfinite(raw_block).all()
+        if invalid or getattr(self.capture, "discontinuity", False):
+            if getattr(self.capture, "discontinuity", False):
+                self.capture.discontinuity = False
+            self.dsp.reset()
+            self._rotation_samples = 0
+            self.floor_tracker.reset()
+            self.detector.is_active = False
+            self.detector.active_ticks = self.detector.candidate_ticks = 0
+            self.detector.cum_duration_s = 0.0
+            if self.spectrum_agg is not None:
+                self.spectrum_agg.reset()
+            if invalid:
+                logger.warning("Bloc audio non fini ignoré")
+                zeros = np.zeros(self.dsp.n_bins, dtype=np.float32)
+                return zeros, zeros, zeros, zeros, []
 
         # 1. Process DSP
         psd1, psd2 = self.dsp.process_block(raw_block)
@@ -271,16 +290,6 @@ class Engine:
                 if raw_block is None:
                     continue
 
-                if getattr(self.capture, "discontinuity", False):
-                    self.capture.discontinuity = False
-                    self.dsp.reset()
-                    self._rotation_samples = 0
-                    self.floor_tracker.reset()
-                    self.detector.is_active = False
-                    self.detector.active_ticks = self.detector.candidate_ticks = 0
-                    self.detector.cum_duration_s = 0.0
-                    if self.spectrum_agg is not None:
-                        self.spectrum_agg.reset()
                 self._check_capture_health()
                 psd1, psd2, em1, em2, events = self.step(raw_block)
 
@@ -305,6 +314,7 @@ class Engine:
         return self.store.save_discomfort_snapshot(
             discomfort_id=discomfort_id,
             snapshot_data=snapshot,
+            config=self.config,
             snapshots_dir=self.config.storage.snapshots_dir,
         )
 

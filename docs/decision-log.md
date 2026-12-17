@@ -376,3 +376,11 @@ Ajout de la table SQLite `tracking(t0 INTEGER PRIMARY KEY, data BLOB NOT NULL)`.
 La FFT de Hann sur 30 s est commune au suivi de rotation et au classement des raies. Le contraste local demandé est de 12 dB par défaut, abaissé de 2 dB pour le compagnon d’une raie dépassant le seuil de 3 dB avec un écart de niveau maximal de 12 dB. La seconde FFT sans fenêtre sert à isoler les bandes analytiques autour des raies. L’enveloppe est rééchantillonnée à 24 Hz, avec retrait d’une seconde à chaque extrémité. La modulation doit persister dans les deux moitiés. Une paire dont l’écart prédit la modulation à 0,06 Hz près permet un rapport à la médiane de 3,5. Sans cette prédiction, le rapport minimal est de 5 et la fréquence dominante doit rester stable dans les deux moitiés. Les associations restent exploratoires.
 
 Sur les 46 extraits de test, le T620 a traité une fenêtre en moyenne en 57 ms, avec une charge utile moyenne de 47 octets, soit environ 24 Mo sur 180 jours hors pages et index SQLite à ce rythme. Pas de nouvelle dépendance ni de stockage PCM additionnel.
+
+## 2026-12-17 — Indicateurs des clichés et continuité des fenêtres
+
+Le calcul des modulations des clichés utilise le même estimateur stéréo que la capture périodique. Il remplace l’autocorrélation limitée à la bande basse sur trois secondes. Les raies proches du secteur restent visibles. Le classement par canal s’appuie sur les variations par rapport à une référence propre à chaque capteur dans la même bande. Les bandes dont la cadence ne correspond pas à celle du cliché sont exclues de la référence.
+
+Les blocs audio sont numérotés. Lors d’une lacune, le rééchantillonneur et les historiques incomplets sont réinitialisés avant le prochain bloc valide. Les indicateurs historiques recalculés sont des fichiers JSON séparés de version 2. Aucun schéma supplémentaire et aucune nouvelle dépendance. Les déclarations sont conservées même si la création du cliché échoue.
+
+La restriction des écritures couvre tous les POST. La plage CGNAT ne permet plus de conclure à une provenance locale. Les clients doivent utiliser la même origine et fournir le jeton lorsqu’il est configuré. Le serveur refuse l’injection d’un cliché par un client web.

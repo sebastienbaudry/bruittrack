@@ -91,6 +91,7 @@ def test_discomfort_api_endpoints(tmp_path: Path) -> None:
 
     # 3. POST /api/discomfort/<id>/delete
     handler_del = MagicMock()
+    handler_del.headers = {}
     handler_del.store = store
     handler_del.config = config
     handler_del.path = f"/api/discomfort/{log_id}/delete"
@@ -166,10 +167,10 @@ def test_dsp_snapshot_and_beating_metrics() -> None:
 
     dsp = DspPipeline(sample_rate=48000, decimation=48, freq_max=150.0)
 
-    # Feed 30 blocks (3 seconds) of 15 Hz tone modulated at 1 Hz
+    # Feed 300 blocks (30 seconds) of 15 Hz tone modulated at 1 Hz
     fs = 48000
     block_len = 4800  # 100 ms
-    for b in range(30):
+    for b in range(300):
         t = (b * block_len + np.arange(block_len)) / fs
         # 1 Hz amplitude envelope (beating) on 15 Hz infrasound carrier
         env = 0.5 + 0.5 * np.sin(2.0 * np.pi * 1.0 * t)
@@ -181,7 +182,7 @@ def test_dsp_snapshot_and_beating_metrics() -> None:
     # Test beating metrics
     metrics = dsp.compute_beating_metrics()
     assert metrics["mod_infra_pct"] > 20.0  # Significant modulation detected in 2-35 Hz band
-    assert isinstance(metrics["mod_period_s"], float)
+    assert abs(metrics["mod_period_s"] - 1) < 0.03
 
     # Test snapshot extraction
     snap = dsp.get_snapshot()
@@ -218,10 +219,12 @@ def test_discomfort_snapshot_store_and_api(tmp_path: Path) -> None:
     idx_50hz = int(np.argmin(np.abs(freqs - 50.0)))
     psd2[:, idx_50hz] = +15.0  # Very large electrical artifact
 
+    t = np.arange(30000) / 1000
+    audio = np.column_stack([0.2 * np.sin(2 * np.pi * 23.4 * t), 0.6 * np.sin(2 * np.pi * 50 * t)])
     snap_data = {
         "fs": 1000,
         "freqs": freqs,
-        "audio": np.zeros((30000, 2), dtype=np.float32),
+        "audio": audio,
         "psd_ch1": psd1,
         "psd_ch2": psd2,
         "mod_infra_pct": 65.4,
@@ -237,13 +240,13 @@ def test_discomfort_snapshot_store_and_api(tmp_path: Path) -> None:
     json_file = snap_dir / f"snap_{log_id}.json"
     assert json_file.is_file()
 
-    # 2. Get discomfort logs with has_snapshot flag and metadata: 50Hz piezo MUST be ignored
+    # 2. Get discomfort logs with has_snapshot flag and metadata: near-mains peaks flagged, both sensors retained
     logs = store.get_discomfort_logs(snapshots_dir=snap_dir)
     assert len(logs) == 1
     assert logs[0]["has_snapshot"] is True
-    assert logs[0]["mod_infra_pct"] == 65.4
-    # Peak frequency must be the real 23.4 Hz peak, NOT the 50.0 Hz piezo artifact
-    assert abs(logs[0]["peak_freq_hz"] - 23.4) < 1.0
+    assert logs[0]["mod_infra_pct"] == 0.0
+    assert logs[0]["near_mains"]
+    assert logs[0]["dominant_ch"] == "unknown"
 
     # 3. GET /api/discomfort/<id>/snapshot
     handler_snap = MagicMock()
@@ -253,13 +256,16 @@ def test_discomfort_snapshot_store_and_api(tmp_path: Path) -> None:
     BruitTrackHandler.do_GET(handler_snap)
     handler_snap._send_json.assert_called_once()
     snap_res = handler_snap._send_json.call_args[0][0]
-    assert snap_res["mod_infra_pct"] == 65.4
+    assert snap_res["mod_infra_pct"] == 0.0
     assert len(snap_res["freqs"]) == n_bins
     assert "mean_psd_ch1" in snap_res
     assert "peaks" in snap_res
-    # Verify that top peak is ~23.4 Hz and 50Hz piezo artifact is NOT in peaks
+    # Verify that the microphone peak and flagged piezo peak are both visible
     assert any(abs(p["freq_hz"] - 23.4) < 1.0 for p in snap_res["peaks"])
-    assert not any(abs(p["freq_hz"] - 50.0) < 0.8 for p in snap_res["peaks"])
+    assert any(
+        p["near_mains"] and p["sensor"] == "structure" and abs(p["freq_hz"] - 50.0) < 0.1
+        for p in snap_res["peaks"]
+    )
 
     # 4. GET /api/discomfort/<id>/audio
     handler_audio = MagicMock()

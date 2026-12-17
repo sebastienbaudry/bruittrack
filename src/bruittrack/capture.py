@@ -130,7 +130,9 @@ class AudioCapture:
         self.discontinuity = False
         self._retried = False
         self._mismatch = 0
-        self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=100)
+        self._sequence = 0
+        self._expected = 0
+        self._queue: queue.Queue[tuple[int, np.ndarray]] = queue.Queue(maxsize=100)
         self._stream: Any = None
         self._is_running = False
 
@@ -138,15 +140,25 @@ class AudioCapture:
         """PortAudio thread callback."""
         if self._is_running:
             t0 = time.monotonic()
+            # Mark lost input in sequence order, even with older blocks pending.
+            seq = self._sequence
+            self._sequence += 1
+            if (
+                getattr(status, "input_overflow", False)
+                or getattr(status, "input_underflow", False)
+                or frames != self.block_size
+            ):
+                return
+            item = (seq, indata.copy())
             try:
-                self._queue.put_nowait(indata.copy())
+                self._queue.put_nowait(item)
             except queue.Full:
                 # Queue full under severe CPU starvation: drop oldest to prevent lag
                 try:
                     self._queue.get_nowait()
-                    self._queue.put_nowait(indata.copy())
                 except queue.Empty:
                     pass
+                self._queue.put_nowait(item)
             read_us = int((time.monotonic() - t0) * 1_000_000)
             update_read_metrics(self, read_us)
 
@@ -228,9 +240,17 @@ class AudioCapture:
             if ready is not None:
                 return ready
         try:
-            block = self._queue.get(timeout=timeout)
+            seq, block = self._queue.get(timeout=timeout)
         except queue.Empty:
             return None
+        if seq != self._expected:
+            logger.warning("Capture interrompue, %d blocs perdus", seq - self._expected)
+            self.discontinuity = True
+            if self.adapter is not None:
+                self.adapter = StereoRateAdapter(
+                    self.alternate_rate, self.sample_rate, self.block_size
+                )
+        self._expected = seq + 1
         if self._check_rate(self.clock.measure(time.monotonic())):
             return None
         if self.adapter is None:
