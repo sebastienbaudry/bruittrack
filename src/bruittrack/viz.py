@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from bruittrack.config import Config
+from bruittrack.monitor import read_monitor
 from bruittrack.store import EventStore
 
 logger = logging.getLogger("bruittrack.viz")
@@ -121,7 +122,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BruitTrack — Traqueur d'Événements Sonores</title>
 <style>
   :root {
@@ -259,30 +260,32 @@ HTML_DASHBOARD = """<!DOCTYPE html>
     table { min-width: 380px; }
     .btn { padding: 5px 8px; }
   }
+__MONITOR_CSS__
 </style>
 </head>
 <body>
 
 <header>
-  <h1>🔊 BruitTrack <span class="badge badge-live">24/7 ACTIF</span><span id="readonlyBadge" class="badge" style="display:none; background:rgba(239,68,68,0.2); color:#fca5a5; border:1px solid #ef4444; margin-left:6px;" title="Accès externe : les modifications sont verrouillées en lecture seule">🔒 LECTURE SEULE</span></h1>
+  <h1><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 14v4m5-9v14m5-20v26m6-20v14m5-17v20m5-13v6"/></svg>BruitTrack <span id="health">Suivi en attente</span><span id="readonlyBadge" class="badge" style="display:none; background:rgba(239,68,68,0.2); color:#fca5a5; border:1px solid #ef4444; margin-left:6px;" title="Accès externe : les modifications sont verrouillées en lecture seule">🔒 LECTURE SEULE</span></h1>
   <div class="header-actions">
-    <button class="btn btn-danger" style="font-weight:bold; background:rgba(239,68,68,0.25); border:1px solid #ef4444; color:#fca5a5;" onclick="openDiscomfortModal()">🚨 Signaler une Gêne / Crise</button>
-    <div style="display:inline-flex; align-items:center; gap:5px; background:rgba(15,23,42,0.8); border:1px solid var(--border); border-radius:4px; padding:3px 8px;">
-      <span style="font-size:11px; color:var(--text-muted); font-weight:bold;">⏱️ Rafraîchissement :</span>
-      <select id="autoRefreshSelect" class="flt" style="padding:2px 6px; font-size:11px; height:24px; cursor:pointer; background:#0b1118; border:1px solid #334155;" onchange="changeAutoRefresh(this.value)" title="Choisir la cadence de rafraîchissement automatique">
-        <option value="1">1 s (Ultra-rapide)</option>
+    <button class="btn" id="report" onclick="openDiscomfortModal()">＋ Signaler une gêne</button>
+    <label><span>Actualisation </span>
+      <select id="autoRefreshSelect" aria-label="Actualisation automatique" onchange="changeAutoRefresh(this.value)">
+        <option value="1">1 s</option>
         <option value="2">2 s</option>
         <option value="5">5 s</option>
         <option value="10">10 s</option>
-        <option value="30" selected>30 s (Défaut)</option>
+        <option value="30" selected>30 s</option>
         <option value="60">1 min</option>
         <option value="0">Désactivé</option>
       </select>
-    </div>
-    <button class="btn" onclick="refreshAll()" title="Rafraîchir immédiatement">🔄 Rafraîchir</button>
+    </label>
+    <button class="btn" onclick="refreshAll(true)" title="Actualiser" aria-label="Actualiser">↻</button>
   </div>
 </header>
 
+__MONITOR_HTML__
+<section id="spectres" hidden>
 <div class="stats-grid">
   <div class="stat-card">
     <div class="stat-lbl">Événements enregistrés</div>
@@ -304,7 +307,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
 
 <div class="card">
   <div class="card-title">
-    <span>Timeline Fréquence / Temps (0 – __FREQ_MAX__ Hz)</span>
+    <span>Fréquence et temps (0 – __FREQ_MAX__ Hz)</span>
   </div>
   <div class="toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:#0b1118; padding:8px 12px; border-radius:8px; border:1px solid var(--border); min-height:46px;">
     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -324,9 +327,9 @@ HTML_DASHBOARD = """<!DOCTYPE html>
         <span class="filter-label" style="color:#7dd3fc;">🎚️ Fréquence</span>
         <div class="btn-group">
           <button id="fFocusAll" class="btn btn-sm btn-active" onclick="setFreqFocus(null,null,this)" title="Bande complète 2–150 Hz">Tout</button>
-          <button id="fFocusInfra" class="btn btn-sm" onclick="setFreqFocus(2.0,35.0,this)" title="Focus Infrasons & Battements lents 2-35 Hz">🔍 Bande basse (2–35 Hz)</button>
-          <button id="fFocusHum" class="btn btn-sm" onclick="setFreqFocus(35.0,70.0,this)" title="Focus Hum / 50Hz & Résonance 53.7Hz">🔍 Hum (35–70 Hz)</button>
-          <button id="fFocusHigh" class="btn btn-sm" onclick="setFreqFocus(70.0,150.0,this)" title="Focus Harmoniques & Machines 70-150Hz">🔍 Haut (70–150 Hz)</button>
+          <button id="fFocusInfra" class="btn btn-sm" onclick="setFreqFocus(2.0,35.0,this)" title="Focus Infrasons & Battements lents 2-35 Hz">2–35 Hz</button>
+          <button id="fFocusHum" class="btn btn-sm" onclick="setFreqFocus(35.0,70.0,this)" title="Focus Hum / 50Hz & Résonance 53.7Hz">35–70 Hz</button>
+          <button id="fFocusHigh" class="btn btn-sm" onclick="setFreqFocus(70.0,150.0,this)" title="Focus Harmoniques & Machines 70-150Hz">70–150 Hz</button>
         </div>
       </div>
 
@@ -356,7 +359,7 @@ HTML_DASHBOARD = """<!DOCTYPE html>
   <div id="discomfortAnalysisBanner" style="display:none; background:#0b1320; border:1px solid #ef4444; border-radius:8px; padding:12px 14px; margin-bottom:12px; box-shadow:0 4px 18px rgba(239,68,68,0.22);">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-        <span style="font-size:13px; font-weight:bold; color:#fca5a5;">🚨 Analyse Psychoacoustique & Corrélation de Crise</span>
+        <span style="font-size:13px; font-weight:bold; color:#fca5a5;">Analyse de la déclaration</span>
         <span id="bannerDiscTime" style="font-family:monospace; font-size:12px; color:#cbd5e1; background:#1e293b; padding:2px 8px; border-radius:4px;"></span>
         <span id="bannerDiscLevel"></span>
       </div>
@@ -411,11 +414,20 @@ HTML_DASHBOARD = """<!DOCTYPE html>
   </div>
 </div>
 
-<div class="card" style="margin-top: 12px;">
-  <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
-    <span>🚨 Journal des Gênes & Corrélations Psychoacoustiques</span>
-    <button class="btn btn-danger btn-sm" onclick="openDiscomfortModal()">+ Nouvelle Gêne</button>
+</section>
+<section id="journal" hidden>
+  <h2>Journal des gênes</h2>
+  <div class="journalFilters">
+    <select id="jPeriod" aria-label="Jours"><option value="all">Tous les jours</option><option value="we">Week-end</option><option value="week">En semaine</option></select>
+    <select id="jSignal" aria-label="Signature"><option value="">Tous les signaux</option><option value="beats">Paire concordante</option><option value="mod">Modulation détectée</option><option value="none">Sans modulation retenue</option><option value="near">Proche de 50 Hz</option></select>
+    <select id="jLevel" aria-label="Intensité"><option value="">Toute intensité</option><option value="1">1 · Légère</option><option value="2">2 · Modérée</option><option value="3">3 · Gênante</option><option value="4">4 · Pénible</option><option value="5">5 · Crise</option></select>
+    <input id="jHz" type="number" step="0.01" min="__MIN_EVENT_HZ__" max="__FREQ_MAX__" inputmode="decimal" aria-label="Fréquence en hertz à plus ou moins 0,10 Hz" placeholder="Hz ± 0,10" title="Présence sur le micro ou le piézo, à ± 0,10 Hz">
+    <input id="jSearch" type="search" aria-label="Rechercher dans les gênes" placeholder="Date, numéro, notes…">
+    <button id="jReset">Réinitialiser</button>
+    <span id="journalCount" role="status"></span>
   </div>
+  <div class="mpanel" id="journalDetails" hidden></div>
+  <div class="card">
   <div class="table-container" style="max-height: 260px; overflow-y: auto;">
     <table>
       <thead>
@@ -423,19 +435,20 @@ HTML_DASHBOARD = """<!DOCTYPE html>
           <th>Horodatage</th>
           <th>Intensité</th>
           <th>Symptômes / Notes</th>
-          <th>Profil Physique HD</th>
-          <th>Clusters corrélés (±5 min)</th>
+          <th>Mesure sur 30 s</th>
+          <th>Groupes (±5 min)</th>
           <th>Actions</th>
         </tr>
       </thead>
       <tbody id="discomfortTableBody">
-        <tr><td colspan="6" style="text-align:center; color:#64748b;">Aucun signalement de gêne enregistré.</td></tr>
+        <tr><td colspan="6" style="text-align:center; color:#64748b;">Aucune déclaration pour cette sélection.</td></tr>
       </tbody>
     </table>
   </div>
 </div>
 
-<div class="layout-2col">
+</section>
+<div id="eventPanels" class="layout-2col" hidden>
   <div class="card">
     <div class="card-title">Derniers Événements</div>
     <div style="margin: 0 0 10px 0; background:#0b1118; padding:8px 10px; border-radius:8px; border:1px solid var(--border); display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12px;">
@@ -621,8 +634,8 @@ HTML_DASHBOARD = """<!DOCTYPE html>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
         <span style="font-size:11px; color:#94a3b8;">Zoom Fréq :</span>
         <button id="snapFocusAll" class="btn btn-sm btn-active" onclick="setSnapFocus(null,null,this)">Tout (0-150Hz)</button>
-        <button id="snapFocusInfra" class="btn btn-sm" onclick="setSnapFocus(2.0,35.0,this)">🔍 Bande basse (2–35 Hz)</button>
-        <button id="snapFocusHum" class="btn btn-sm" onclick="setSnapFocus(35.0,70.0,this)">🔍 Hum (35–70 Hz)</button>
+        <button id="snapFocusInfra" class="btn btn-sm" onclick="setSnapFocus(2.0,35.0,this)">2–35 Hz</button>
+        <button id="snapFocusHum" class="btn btn-sm" onclick="setSnapFocus(35.0,70.0,this)">35–70 Hz</button>
       </div>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
         <span style="font-size:11px; color:#c4b5fd;">🎧 Canaux :</span>
@@ -1168,7 +1181,8 @@ async function submitDiscomfort() {
       closeDiscomfortModal();
       document.getElementById('discNote').value = '';
       await fetchDiscomfortLogs();
-      drawTimelineFull(false);
+      if(monitor.page==='spectres')drawTimelineFull(false);
+      if(monitor.page==='suivi')loadMonitor(true);
     } else {
       const err = await res.json().catch(() => ({}));
       alert(err.error || 'Erreur lors de l’enregistrement de la gêne');
@@ -1190,7 +1204,8 @@ async function deleteDiscomfort(id) {
     if (res.ok) {
       if (selectedDiscomfort && selectedDiscomfort.id === id) closeDiscomfortBanner();
       await fetchDiscomfortLogs();
-      drawTimelineFull(false);
+      if(monitor.page==='spectres')drawTimelineFull(false);
+      if(monitor.page==='suivi')loadMonitor(true);
     } else {
       const err = await res.json().catch(() => ({}));
       alert(err.error || 'Erreur lors de la suppression');
@@ -1201,12 +1216,15 @@ async function deleteDiscomfort(id) {
 }
 
 function zoomOnDiscomfort(t0, id) {
-  const item = (discomfortLogs || []).find(x => (id && x.id === id) || Math.abs(x.t0 - t0) < 1.0);
+  const item = (discomfortLogs || []).find(x => id ? x.id === id : Math.abs(x.t0 - t0) < 1.0);
   selectedDiscomfort = item || { id, t0, level: 3, note: '' };
 
   tlMode = { minT: t0 - 300, span: 600 }; // Fenêtre +/- 5 min
+  freqView=null;syncFreqButtons();
   syncTlButtons();
-  refreshWindowed();
+  tlScale={...tlMode};
+  if(monitor.page!=='spectres')navigate('spectres');
+  else refreshWindowed();
   renderDiscomfortBanner(selectedDiscomfort);
 }
 
@@ -1255,8 +1273,10 @@ function getCorrelatedClustersForLog(l) {
 }
 
 function filterByCluster(clusterId) {
+  if(monitor.page!=='spectres') navigate('spectres');
   const sel = document.getElementById('clusterFilter');
   if (sel) {
+    if(!Array.from(sel.options).some(o=>o.value===String(clusterId)))sel.add(new Option('#'+clusterId,String(clusterId)));
     sel.value = String(clusterId);
     applyFilters();
   }
@@ -1386,8 +1406,13 @@ function copyCurrentDiscomfortReport() {
 
 async function fetchDiscomfortLogs() {
   const got = await fetchJson('/api/discomfort?limit=500');
+  if (!Array.isArray(got)) {
+    el('journalCount').textContent='Échec du chargement · réessayer avec Actualiser';
+    return;
+  }
   if (Array.isArray(got)) {
     discomfortLogs = got;
+    if(monitor.log && !got.some(l=>l.id===monitor.log))closeLog();
     renderDiscomfortTable();
     if (selectedDiscomfort) {
       const refreshed = discomfortLogs.find(x => x.id === selectedDiscomfort.id);
@@ -1399,8 +1424,10 @@ async function fetchDiscomfortLogs() {
 function renderDiscomfortTable() {
   const tbody = document.getElementById('discomfortTableBody');
   if (!tbody) return;
-  if (!discomfortLogs.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#64748b;">Aucun signalement de gêne enregistré.</td></tr>';
+  const matching=matchingLogs();
+  el('journalCount').textContent=matching.length+' / '+discomfortLogs.length+' déclarations';
+  if (!matching.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#64748b;">Aucune déclaration pour cette sélection.</td></tr>';
     return;
   }
   const levelBadges = {
@@ -1410,31 +1437,17 @@ function renderDiscomfortTable() {
     4: '<span class="badge" style="background:#f97316; color:white; font-weight:bold;">4 Pénible</span>',
     5: '<span class="badge" style="background:#ef4444; color:white; font-weight:bold;">5 Crise</span>'
   };
-  tbody.innerHTML = discomfortLogs.map(l => {
+  tbody.innerHTML = matching.map(l => {
     const dt = formatDate(l.t0);
     const b = levelBadges[l.level] || ('Niv. ' + l.level);
     const noteEsc = (l.note || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-    // Badges de profil physique
-    let profileBadges = '';
-    if (l.has_snapshot) {
-      const badges = [];
-      if (l.mod_infra_pct > 15) badges.push(`<span class="badge" style="background:#0284c7; color:white;" title="Modulation Infrasons 2-35 Hz">🌊 Infra ${l.mod_infra_pct}%</span>`);
-      if (l.mod_high_pct > 15) badges.push(`<span class="badge">70–150 Hz ${l.mod_high_pct}%</span>`);
-      if (l.mod_hum_pct > 15) badges.push(`<span class="badge" style="background:#eab308; color:black; font-weight:bold;" title="Modulation Hum 35-70 Hz">⚡ Hum ${l.mod_hum_pct}%</span>`);
-      if (l.mod_period_s) badges.push(`<span class="badge" style="background:#10b981; color:black; font-weight:bold;" title="Période dominante">🥁 ${l.mod_period_s}s</span>`);
-      if (l.dominant_ch === 'air') badges.push(`<span class="badge" style="background:#8b5cf6; color:white;" title="Hausse plus forte au micro">🎤 Air</span>`);
-      else if (l.dominant_ch === 'struct') badges.push(`<span class="badge" style="background:#f97316; color:white;" title="Hausse plus forte au piézo">🧱 Struct</span>`);
-      if (l.near_mains) badges.push('<span class="badge">⚠ 49–51 Hz</span>');
-      if (!l.complete) badges.push('<span class="badge">Analyse indisponible</span>');
-      if (l.peak_freq_hz) badges.push(`<span class="badge" style="background:#334155; color:#93c5fd;" title="Raie la plus contrastée">🎯 ${l.peak_freq_hz} Hz</span>`);
-      if (!badges.length) badges.push(`<span class="badge" style="background:#1e293b; color:#38bdf8;">HD 30s</span>`);
-      profileBadges = badges.join(' ');
-    } else {
-      profileBadges = '<span style="color:#64748b; font-size:11px;">Standard</span>';
-    }
-
-    // Clusters corrélés (±5 min)
+    const match=Object.values(l.sensors||{}).some(anyMatch);
+    const profileBadges='<b style="color:'+(match?'var(--gold)':'var(--ice)')+'">'+
+      (match?'Paire concordante':l.mod_period_s?'Modulation':l.complete?'Sans modulation retenue':'Analyse indisponible')+'</b>'+
+      (l.mod_period_s?'<div class="logInfo">'+escapeLabel(periodText(l))+'</div>':'')+
+      (l.near_mains?'<div class="near">⚠ 49–51 Hz</div>':'');
+    // Groupes (±5 min)
     const clList = getCorrelatedClustersForLog(l);
     let clustersHtml = '';
     if (clList.length > 0) {
@@ -1447,20 +1460,17 @@ function renderDiscomfortTable() {
       clustersHtml = '<span style="color:#64748b; font-size:11px;" title="Aucun événement détecté dans les ±5 min">Aucun</span>';
     }
 
-    const snapBtn = l.has_snapshot
-      ? `<button class="btn btn-sm" style="background:#0284c7; color:white; font-weight:bold;" onclick="openSnapshotModal(${l.id})" title="Ouvrir le Cliché Spectrogramme HD (100ms / 0.49Hz)">🔬 Cliché HD</button>`
-      : '';
     return `<tr>
-      <td style="font-family:monospace;">${dt}</td>
-      <td>${b}</td>
-      <td>${noteEsc || '<em style="color:#64748b;">Sans note</em>'}</td>
-      <td style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${profileBadges}</td>
-      <td style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">${clustersHtml}</td>
-      <td style="display:flex; gap:4px; flex-wrap:wrap;">
-        <button class="btn btn-sm" style="background:#334155; color:#f8fafc;" onclick="zoomOnDiscomfort(${l.t0}, ${l.id})" title="Zoomer et afficher l'analyse acoustique complète (±5 min)">🔍 Zoomer & Analyser</button>
-        ${snapBtn}
-        <button class="btn btn-danger btn-sm" onclick="deleteDiscomfort(${l.id})" title="Supprimer">🗑️</button>
-      </td>
+      <td><b>#${l.id}</b><br>${dt}</td><td>${b}</td>
+      <td>${noteEsc || '—'}</td>
+      <td>${profileBadges}</td>
+      <td>${clList.length?'<details><summary>'+clList.length+' groupe(s)</summary>'+clustersHtml+'</details>':'—'}</td>
+      <td><div class="actions">
+        ${l.complete && l.sensors?'<button class="inspect" onclick="inspectLog('+l.id+')">Comparer</button>':''}
+        ${l.has_snapshot?'<button class="btn btn-sm" onclick="openSnapshotModal('+l.id+')">Cliché HD</button>':''}
+        <button class="btn btn-sm" onclick="zoomOnDiscomfort(${l.t0}, ${l.id})">± 5 min</button>
+        ${IS_LOCAL?'<button class="btn btn-sm" onclick="deleteDiscomfort('+l.id+')">Supprimer</button>':''}
+      </div></td>
     </tr>`;
   }).join('');
 }
@@ -1633,7 +1643,10 @@ function resetFviews() { // I54 : double-clic / Échap / badge → vues par déf
   });
 })();
 
-async function refreshAll() {
+async function refreshAll(force=false) {
+  if(monitor.page==='suivi')return loadMonitor(force);
+  updateOtherHealth();
+  if(monitor.page==='journal')return fetchDiscomfortLogs();
   const discPromise = fetchDiscomfortLogs();
   const [stats, events, clusters] = await Promise.all([
     fetchJson('/api/stats'),
@@ -1656,6 +1669,7 @@ async function refreshAll() {
 
   if (events) {
     eventsData = events;
+    winCursorT = null;
     { // I54 : bornes des données chargées, déclenche fetchWindow() si besoin
       const t0s = events.map((e) => e.t0);
       dataSince = t0s.length ? Math.min.apply(null, t0s) : null;
@@ -2578,7 +2592,7 @@ function drawSpecPanel() { // dessinée après drawTimeline : réutilise tlScale
 
   canvas.addEventListener('dblclick', resetFviews);
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') resetFviews();
+    if (e.key === 'Escape' && monitor.page==='spectres') resetFviews();
   });
 })();
 
@@ -2599,6 +2613,7 @@ let TL_CKWW = 1000;
 let TL_CKVH = 260;
 
 function fitCanvas() {
+  if(el('spectres').hidden)return;
   const canvas = document.getElementById('timelineCanvas');
   if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -2678,11 +2693,16 @@ function initAutoRefresh() {
 // Initial : fit hi-DPI puis fetch + auto-refresh configuré
 if (!EXEMPLARS_ENABLED) { const th = document.getElementById('audioTh'); if (th) th.remove(); }
 if (!IS_LOCAL) { const rb = document.getElementById('readonlyBadge'); if (rb) rb.style.display = 'inline-block'; }
-requestAnimationFrame(() => { fitCanvas(); refreshAll(); initAutoRefresh(); });
+__MONITOR_JS__
 </script>
 </body>
 </html>
 """
+for _suffix in ("css", "html", "js"):
+    HTML_DASHBOARD = HTML_DASHBOARD.replace(
+        f"__MONITOR_{_suffix.upper()}__",
+        Path(__file__).with_name(f"monitor.{_suffix}").read_text(encoding="utf-8-sig"),
+    )
 
 
 class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
@@ -2733,6 +2753,16 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/api/monitor":
+            try:
+                span = int(qs.get("span", ["3600"])[0])
+                end = int(qs["end"][0]) if "end" in qs else None
+                data = read_monitor(self.store, self.config, span, end)
+            except (ValueError, IndexError):
+                self._send_json({"error": "Fenêtre de suivi invalide"}, status=400)
+                return
+            self._send_json(data)
+            return
         if path in ("/", "/index.html"):
             # Injection des bornes DSP configurées (zéro magic number client)
             is_local = self._is_local_request()

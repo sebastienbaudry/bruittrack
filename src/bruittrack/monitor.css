@@ -1,0 +1,172 @@
+:root{color-scheme:dark;--bg-dark:#0b121d;--bg-card:#121d2b;--border:#28384b;--text-muted:#9fb1c6;--mint:#52e0c3;--violet:#bb9cff;--gold:#ffbf65;--ice:#7ac8ff;--rose:#ff8e96}
+body{max-width:1376px;padding:0 clamp(12px,3vw,44px) 48px;font:14px/1.45 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+body *{font-family:inherit}
+body [hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--ice);outline-offset:3px}
+header{margin:0;padding:19px 0 15px;border:none}
+h1{font-size:22px;letter-spacing:-.7px;color:var(--text);gap:10px}
+h1 svg{color:var(--mint)}
+#health{font:500 12px "Segoe UI",sans-serif;letter-spacing:0;border-left:1px solid var(--border);padding-left:14px;margin-left:5px;color:var(--gold)}
+#health.good{color:var(--mint)}
+#health:before,.sensor:before,.sensorName:before{content:'';display:inline-block;width:8px;height:8px;background:currentColor;border-radius:50%;margin-right:7px;vertical-align:1px}
+.header-actions{gap:10px}
+.header-actions label{font-size:12px;color:var(--text-muted)}
+.header-actions select{padding:7px}
+header .btn,.btn{border-radius:7px;padding:7px 11px;font-weight:500}
+.btn-sm{padding:5px 8px}
+#report{background:var(--mint);color:#082720;font-size:14px;font-weight:650;padding:9px 16px}
+#report:hover{background:#96f4e3}
+#views{display:flex;gap:26px;border-bottom:1px solid var(--border);margin-bottom:22px}
+#views button{border:0;border-bottom:3px solid transparent;padding:10px 0 12px;background:none;color:var(--text-muted);font-size:14px;font-weight:600;cursor:pointer}
+#views [aria-current],#views button:hover{color:var(--mint);border-color:currentColor}
+#suivi button,#suivi select,#suivi input:not([type=range]),#journal select,#journal input,#journal button:not(.btn),header select{border:1px solid #334458;background:#162333;color:#dfeaf6;padding:7px 11px;font-size:13px;border-radius:7px;min-height:34px;cursor:pointer}
+#suivi button:hover:not(:disabled),#journal button:hover:not(.btn){background:#23364b}
+#suivi button:disabled{opacity:.42;cursor:default}
+#suivi .mgroup{display:flex;border:1px solid #334458;border-radius:8px;overflow:hidden}
+#suivi .mgroup button{border:none;border-radius:0;background:#111c29;min-width:34px;font-weight:600}
+#suivi .mgroup button+button{border-left:1px solid var(--border)}
+#suivi [aria-pressed=true]:not(.sensor){background:#1b3e40;color:#81f4d8}
+#suivi #mPick{display:grid;place-items:center}
+.mtop,.mbar,.mtools,.scrub,#mKey,.sensorTitle,.journalFilters{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mtop,.mbar,.sensorTitle{justify-content:space-between}
+h2{font-size:24px;letter-spacing:-.65px;font-weight:650}
+h3{font-size:16px;font-weight:620;letter-spacing:-.15px}
+.mtop p,.mpanel p,.mpanel small,.sensorTitle small,#mKey,#mSelected small,#journalCount{font-size:13px;color:var(--text-muted);font-weight:400}
+.mtop p{margin-top:3px}
+#mDate,#mCustom,#mMsg{padding:10px 0 0;text-align:right}
+#mMsg{color:var(--gold);text-align:left}
+#mFacts,.sensorGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin:18px 0 14px}
+.sensorGrid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:10px}
+.mpanel,.card,.stat-card,#mFacts article{border:1px solid var(--border);background:var(--bg-card);border-radius:13px;padding:18px 20px;min-width:0}
+#mFacts article{padding:15px 18px;position:relative;overflow:hidden}
+#mFacts article:before{content:"";position:absolute;top:17px;left:0;height:18px;width:3px;background:var(--tint)}
+#mFacts article span{color:#c3d1df;font-size:13px}
+#mFacts article strong{display:block;font-size:27px;font-weight:600;line-height:1.55;letter-spacing:-.6px}
+#mFacts article small{color:var(--text-muted);font-size:12px}
+#mFacts article strong small{font-size:15px;letter-spacing:0;font-weight:400}
+#suivi button.sensor{border-color:transparent;background:none;font-weight:600}
+.air,#suivi .air[aria-pressed=true]{color:var(--mint)}
+.piezo,#suivi .piezo[aria-pressed=true]{color:var(--violet)}
+#suivi .sensor[aria-pressed=false]{color:#8293a9;text-decoration:line-through}
+#plotBox{position:relative;margin:12px 0 6px}
+#mPlot{display:block;width:100%;height:288px;touch-action:pan-y;cursor:crosshair}
+#mEmpty{position:absolute;inset:0;display:grid;place-items:center;background:#121d2bea;text-align:center;padding:20px;color:#cad7e5}
+#mKey{gap:16px;font-size:12px}
+#mKey i{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px}
+.sig{background:var(--ice)}.beat{background:var(--gold)}.disc{background:var(--rose)}.gap{background:repeating-linear-gradient(130deg,#61738c 0 1px,#1c2837 1px 4px)}
+#mKey small{margin-left:auto;font-size:12px}
+.scrub{border-top:1px solid var(--border);padding-top:12px;margin-top:12px}
+#mRange{accent-color:var(--mint);flex:1;min-width:40px;cursor:pointer}
+#suivi #mBack,#suivi #mFwd,#suivi #mPrev,#suivi #mNext{font-size:21px;line-height:18px}
+#mHeading{margin-top:22px}
+#suivi #mZoom{background:none;color:var(--ice);border:none}
+#suivi .sensorGrid article,#journal .sensorGrid article{padding:14px 18px}
+.sensorName{font-weight:650;font-size:16px}
+.sensorTitle{border-bottom:1px solid var(--border);padding-bottom:10px}
+.sensorGrid p{margin:10px 0 4px}
+.sensorGrid .match,.sensorGrid .wave,.sensorGrid .candidate{margin:8px 0;padding:9px 11px;border-radius:7px;font-size:13px;overflow-wrap:anywhere}
+.match{color:#ffce86;background:#342b21}.wave{color:#a5dbff;background:#152e43}.candidate{background:#1b2737;color:#c0ccda}
+.sensorGrid details,.mpanel summary{margin-top:9px}
+.mpanel summary{cursor:pointer;color:#c8d6e5;font-weight:550}
+details.mpanel{margin-top:12px;padding:14px 18px}
+details.mpanel>summary{margin-top:0}
+.mpanel p{margin:10px 0 0;max-width:92ch}
+#suivi .lineHz{color:var(--ice);background:none;border:none;padding:0;min-height:26px}
+.sensorGrid td,.sensorGrid th,#mRegimes td,#mRegimes th{padding:7px 4px;text-align:right;font-size:12px;text-transform:none;white-space:normal}
+.sensorGrid :is(td,th):first-child,#mRegimes :is(td,th):first-child{text-align:left}
+.sensorGrid table,#mRegimes table{width:100%;margin-top:8px}
+#mRegimes{overflow:auto;max-height:300px}
+.near{color:var(--gold);font-size:11px}
+.journalFilters{margin:16px 0}
+#journalCount{margin-left:auto}
+#journal .table-container{max-height:68vh!important;overflow:auto}
+#journal td{padding:12px 9px;white-space:normal;vertical-align:top;min-width:90px}
+#journal th{position:sticky;top:0;background:var(--bg-card);z-index:1}
+#journal td:nth-child(3){max-width:270px;overflow-wrap:anywhere}
+#journal td:nth-child(5){max-width:240px}
+#journal td:nth-child(6){min-width:165px}
+#journal .badge{margin:2px}
+#journal .mbar{margin-bottom:10px}
+#journal .actions{display:flex;flex-wrap:wrap;gap:5px}
+#journal button.inspect{color:var(--mint);border:1px solid #30635e;background:#132f32}
+#journal .logInfo{color:var(--text-muted);font-size:12px;line-height:1.7}
+#journalDetails{margin-bottom:16px;scroll-margin-top:12px}
+#journalDetails .sensorGrid{margin-bottom:0}
+#journal .activeLog{background:#152d39}
+#journal td details summary{cursor:pointer;color:var(--ice)}
+#journal button[onclick^="delete"]{color:#ffabb2}
+#journal input{min-width:0}
+@media(max-width:850px){
+  #mFacts{grid-template-columns:1fr 1fr;gap:8px}#mFacts article{padding:12px 14px}
+  .sensorGrid{grid-template-columns:1fr}#mKey small{display:none}
+  header{gap:12px}.header-actions{width:auto}.header-actions label span{display:none}
+  .header-actions button{flex:initial}
+  #journal table:not(.peakTable),#discomfortTableBody,#discomfortTableBody>tr{display:block}
+  #journal .table-container{max-height:none!important}#journal .table-container thead{display:none}
+  #discomfortTableBody>tr{border-bottom:1px solid #3b5068;padding:12px 0}
+  #journal #discomfortTableBody>tr>td{display:block;max-width:100%;border:0;padding:4px 0}
+  #journal #discomfortTableBody>tr>td:nth-child(-n+2){display:inline-block;margin-right:12px}
+  #journal .sensorGrid td{min-width:0;padding:5px}
+}
+@media(max-width:620px){
+  body{padding-bottom:24px}header{padding:12px 0 6px}h1{font-size:19px}
+  .header-actions{width:100%;justify-content:flex-start;gap:7px}
+  #report{margin-right:auto;font-size:13px;padding:9px 10px}
+  #views{gap:12px;justify-content:space-between;margin-bottom:16px}#views button{font-size:12px;text-align:left}
+  h2{font-size:21px}.mpanel,.card{padding:12px}#mFacts{margin-top:12px}
+  #mFacts article strong{font-size:22px}#mFacts article strong small{font-size:12px}
+  #mFacts article span,#mFacts article small{font-size:11px}
+  .mtools{gap:5px}#suivi .mgroup button{padding:6px 8px;min-width:29px;font-size:12px}
+  #suivi .sensor{padding:5px}#suivi select{max-width:150px;padding:5px;font-size:12px}
+  #mKey{gap:7px;font-size:10px}#mKey i{width:7px;height:7px;margin-right:3px}
+  #mPlot{height:255px}.scrub{gap:6px}#suivi #mLatest{font-size:11px;padding:5px}
+  #mSelected small{display:block}#mSelected{font-size:14px}
+  #mHeading{margin-top:13px;gap:0}#suivi #mZoom{font-size:12px;padding:4px}
+  #suivi .sensorGrid article,#journal .sensorGrid article{padding:12px}
+  #journal select,#journal input{max-width:100%;flex:1 1 124px}
+  .toolbar,.toolbar>div,.toolbar select{max-width:100%}
+  #spectres .card{overflow-x:auto}
+}
+
+.reader #report,.reader button[onclick^="triageCluster"]{display:none}
+#suivi table,#journal table{min-width:0}
+#journal .sensorGrid th{position:static}
+#journal .sensorGrid td{min-width:0;padding:7px 4px}
+#eventPanels>*{min-width:0}
+#mTip{position:absolute;pointer-events:none;white-space:pre-line;background:#06101df5;border-radius:8px;box-shadow:0 6px 20px #0005;border:1px solid #425973;font-size:12px;padding:8px 11px;max-width:95%}
+#mPresence:empty{display:none}
+#mPresence{color:var(--mint)}
+#discomfortAnalysisBanner{border-color:var(--border)!important;box-shadow:none!important}
+#spectres .toolbar>div:last-child{flex-wrap:wrap}
+#spectres #zoomBadge{white-space:normal!important}
+#journal th{white-space:normal}
+#journal .table-container>table td{line-height:1.55}
+@media(max-width:620px){
+  .filter-section{width:100%;flex-wrap:wrap}
+  .filter-section .btn-group{flex:1}
+  .filter-section-freq .filter-label{display:none}
+  #mFacts article{padding:10px 12px}
+  #mFacts article strong{font-size:clamp(16px,4.9vw,22px)}
+  #mFacts article strong small{font-size:11px}
+  #mFacts article:last-child strong small{display:none}
+  #mFacts article:last-child span:after{content:" (tr/min)"}
+  #mFacts article:last-child span{letter-spacing:-.25px}
+  .sensorGrid td,.sensorGrid th,#journal .sensorGrid td,#journal .sensorGrid th{font-size:11px;padding:6px 2px}
+  #journalDetails{padding:9px}
+  #journal .sensorGrid article{padding:10px}
+  #mRegimes th,#mRegimes td{font-size:10px;overflow-wrap:anywhere}
+  #mRegimes table{table-layout:fixed}
+}
+
+#mWatch{margin-top:10px;font-size:13px}
+#suivi #findLogs{background:none;border:0;color:var(--ice)}
+#jHz{width:115px}
+@media(min-width:851px){#journalCount{font-size:12px}}
+@media(max-width:620px){
+  #spectres .filter-section .btn-group{min-width:0;flex-wrap:wrap}
+  #spectres .filter-section .btn-group button{flex:auto}
+  #spectres .toolbar>div:last-child>span:first-child{display:none}
+  #spectres .toolbar{padding:7px!important}
+  #spectres .toolbar>div{gap:6px!important}
+  #mWatch{line-height:1.75}
+}

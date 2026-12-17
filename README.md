@@ -375,3 +375,14 @@ La commande ouvre la base en lecture seule. Elle applique les intervalles du fic
 ### Accès en écriture
 
 Les écritures HTTP sont limitées aux adresses de boucle locale, lien local, IPv4 privées RFC 1918 et préfixes IPv6 /64 présents sur le serveur. Les adresses de l’espace partagé CGNAT ne sont plus automatiquement admises. L’interface refuse les écritures provenant d’une autre origine. Si `viz.auth_token` ou `BRUITTRACK_AUTH_TOKEN` est défini, toutes les écritures exigent le jeton Bearer ou X-API-Key. Le navigateur le demande à la première écriture et le conserve uniquement en mémoire dans la page. Les lectures restent accessibles aux clients qui peuvent joindre le service. Restreindre l’accès réseau au tableau de bord aux personnes autorisées.
+
+### Consulter le suivi dans le navigateur
+
+La page d’accueil affiche les mesures des deux capteurs sur 15 minutes, 1 h, 3 h ou 6 h. La date choisie marque la fin de la période, en heure de Paris. Les mesures arrivent par lots. Le témoin d’activité se fonde sur la dernière fenêtre enregistrée et non sur la seule disponibilité du serveur web.
+
+- Cliquer dans le graphique ou déplacer le curseur pour examiner une fenêtre de 30 secondes. La sélection fige la période. « Maintenant » reprend le suivi.
+- Cliquer sur une fréquence dans les fiches du micro ou du piézo pour centrer le graphique à ± 2 Hz. Le compteur de présence recherche les raies conservées à ± 0,10 Hz, sur chaque capteur, parmi les fenêtres effectivement enregistrées. Les mesures manquantes sont exclues du dénominateur. Une absence de raie retenue ne prouve pas le silence.
+- Utiliser « Rechercher dans le journal » pour appliquer la même tolérance aux clichés de gêne disponibles. Le journal peut être filtré par jour, intensité, modulation, concordance, fréquence et texte. Saisir par exemple `#42` pour retrouver une déclaration par numéro.
+- Dans le journal, « Comparer » détaille le signal des deux capteurs et les variations par rapport à la référence historique. « Cliché HD » conserve l’accès à l’audio et au spectrogramme. « ± 5 min » ouvre la vue des événements autour de la déclaration.
+
+La route de lecture `GET /api/monitor?span=3600` accepte de 60 à 21 600 secondes et un paramètre facultatif `end` en secondes Unix. Les fichiers `monitor.html`, `monitor.css` et `monitor.js` font partie du paquet. Le service web les intègre à la page au démarrage sans dépendance distante.

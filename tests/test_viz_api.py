@@ -755,3 +755,48 @@ def test_external_post_requests_rejected_403(tmp_path) -> None:
         server.shutdown()
         server.server_close()
         store.close()
+
+
+def test_monitor_history(viz_server) -> None:
+    """Return both channels, distinct gaps, flagged damage and confirmed regimes."""
+    from bruittrack.tracking import MOD, PAIR, PEAK
+
+    base, store, _ = viz_server
+    sample = (
+        bytes([1, 2, 1, 1])
+        + PEAK.pack(4894, -50, 20)
+        + PEAK.pack(4932, -54, 18)
+        + MOD.pack(0, 380, 33)
+        + PAIR.pack(0, 1, 0)
+        + bytes([1, 0, 0])
+        + PEAK.pack(5001, -42, 30)
+    )
+    store.add_tracking(120, sample)
+    store.add_tracking(150, bytes([1, 0, 0, 0, 0, 0, 0]))
+    store.add_tracking(180, b"bad")
+    store.add_rotation(120, 4620, 1)
+    store.add_rotation(150, 4620, 3)
+    store.flush()
+    data = _get_json(base, "/api/monitor?span=120&end=210")
+    assert data["invalid"] == 1
+    assert data["samples"] == [
+        [
+            120,
+            [[[48.94, -50, 20], [49.32, -54, 18]], [[48.94, 0.38, 33]], [[48.94, 49.32, 0.38]]],
+            [[[50.01, -42, 30]], [], []],
+        ],
+        [150, [[], [], []], [[], [], []]],
+    ]
+    assert data["regimes"][0][:5] == [120, 180, 462, 2, 1]
+    assert _get_json(base, "/api/monitor?span=60&end=120")["samples"] == []
+
+
+@pytest.mark.parametrize(
+    "query", ["span=0", "span=21601", "span=inf", "end=-1", "end=999999999999"]
+)
+def test_monitor_bounds(viz_server, query: str) -> None:
+    """Keep resource use bounded on the T620."""
+    base, _, _ = viz_server
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _get_json(base, "/api/monitor?" + query)
+    assert error.value.code == 400

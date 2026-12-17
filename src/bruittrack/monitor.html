@@ -1,0 +1,60 @@
+<nav id="views" aria-label="Vues de BruitTrack">
+  <button data-view="suivi" aria-current="page">Suivi continu</button>
+  <button data-view="spectres">Spectres et événements</button>
+  <button data-view="journal">Journal des gênes</button>
+</nav>
+<main id="suivi">
+  <div class="mtop">
+    <div><h2>Activité acoustique</h2><p id="mPeriod">Chargement des mesures…</p></div>
+    <div class="mtools">
+      <div id="mDur" class="mgroup" aria-label="Durée affichée">
+        <button data-span="900">15 min</button><button data-span="3600" aria-pressed="true">1 h</button><button data-span="10800">3 h</button><button data-span="21600">6 h</button>
+      </div>
+      <div class="mgroup">
+        <button id="mPrev" aria-label="Période précédente">‹</button>
+        <button id="mLive" aria-pressed="true">Maintenant</button>
+        <button id="mNext" aria-label="Période suivante">›</button>
+      </div>
+      <button id="mPick" title="Choisir la fin de la période" aria-label="Choisir une date et une heure"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 2v6m10-6v6M3 11h18"/></svg></button>
+    </div>
+  </div>
+  <form id="mDate" hidden><label>Fin de la période, heure de Paris <input type="datetime-local" required id="mUntil"></label> <button>Afficher</button></form>
+  <div id="mMsg" role="status" hidden></div>
+  <div id="mFacts"></div>
+  <section class="mpanel">
+    <div class="mbar">
+      <h3>Raies détectées <small>Hz</small></h3>
+      <div class="mtools">
+        <button class="sensor air" id="mAir" aria-pressed="true">Micro</button>
+        <button class="sensor piezo" id="mPiezo" aria-pressed="true">Piézo</button>
+        <select id="mBand" aria-label="Bande de fréquences">
+          <option value="all">Toutes les fréquences</option>
+          <option value="low">2 – 35 Hz</option><option value="mid">35 – 70 Hz</option>
+          <option value="high">70 – 150 Hz</option><option value="custom">Centrer sur une raie…</option>
+        </select>
+      </div>
+    </div>
+    <form id="mCustom" hidden><label>Fréquence centrale <input id="mHz" inputmode="decimal" type="number" step="0.01" value="39" required> Hz</label> <button>Afficher ± 2 Hz</button></form>
+    <div id="mWatch" hidden><span id="mPresence" aria-live="polite"></span> <button id="findLogs">Rechercher dans le journal ↗</button></div>
+    <div id="plotBox">
+      <canvas id="mPlot" aria-label="Fréquences, modulations et rotation en fonction du temps"></canvas>
+      <div id="mTip" hidden></div>
+      <div id="mEmpty" hidden></div>
+    </div>
+    <div id="mKey"><span><i class="sig"></i>Modulation</span><span><i class="beat"></i>Paire concordante</span><span><i class="disc"></i>Gêne</span><span><i class="gap"></i>Sans mesure</span><small>Raies plus claires = contraste plus élevé</small></div>
+    <div class="scrub">
+      <button id="mBack" aria-label="Mesure précédente">‹</button>
+      <input id="mRange" type="range" min="0" max="0" value="0" aria-label="Parcourir les fenêtres de 30 secondes">
+      <button id="mFwd" aria-label="Mesure suivante">›</button>
+      <button id="mLatest">Dernière mesure</button>
+    </div>
+  </section>
+  <div class="mbar" id="mHeading"><h3 id="mSelected">Détail des capteurs</h3><button id="mZoom">Ouvrir le spectrogramme ↗</button></div>
+  <div id="mDetail" class="sensorGrid"></div>
+  <details class="mpanel" id="mRot"><summary>Régimes de rotation équivalents</summary><div id="mRegimes"></div></details>
+  <details class="mpanel help"><summary>Comment lire ces mesures ?</summary>
+    <p>Chaque fenêtre dure 30 secondes. Clique dans le graphique ou déplace le curseur pour examiner une mesure. Une zone hachurée indique une absence de données. Le filtre de fréquence agit sur les raies du graphique. Les indicateurs et les fiches portent sur les deux capteurs et la bande complète.</p>
+    <p>Le contraste indique de combien une raie dépasse les fréquences voisines. Les dBFS mesurent le niveau numérique de chaque capteur. Ils ne sont pas directement comparables entre capteurs. Les raies de 49 à 51 Hz peuvent être liées au secteur.</p>
+    <p>Une paire est concordante quand une modulation mesurée est proche de l’écart entre ses deux fréquences. Une seule source modulée peut aussi produire cette signature. La vitesse de rotation est une estimation à partir d’harmoniques. Une disparition peut traduire un masquage du signal.</p>
+  </details>
+</main>
