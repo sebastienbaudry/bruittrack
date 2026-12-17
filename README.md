@@ -340,3 +340,21 @@ bash check.sh
 - [docs/decision-log.md](docs/decision-log.md) — Journal des décisions d'architecture et de conception.
 - [docs/reference/gemini-waterfall.py](docs/reference/gemini-waterfall.py) — Script de référence initial du pipeline DSP.
 - [systemd/bruittrack.service](systemd/bruittrack.service) — Configuration systemd pour exécution en démon 24/7.
+
+## Suivi spectral continu à deux capteurs
+
+Chaque fenêtre complète de 30 secondes produit une observation horodatée au début de la fenêtre, même sans déclaration, événement ni rotation détectée. Les deux canaux sont synchronisés. Une liste vide indique qu’aucune raie ne passe le seuil sur ce canal. Une ligne absente indique une lacune. Les données précédant l’activation ne sont pas recalculées.
+
+Depuis le répertoire de service, exporter la dernière heure en JSON, une ligne par fenêtre.
+
+```sh
+.venv/bin/python -m bruittrack.tracking --config config.toml --hours 1
+```
+
+Dans chaque ligne, `air` désigne le micro et `structure` le piézo. Chaque capteur fournit trois listes.
+
+- `peaks` contient les fréquences en Hz, le niveau numérique en dBFS et le contraste en dB par rapport à la médiane locale. La grille est de 0,01 Hz. Sur 30 s, l’espacement natif des bins est de 0,033 Hz. Le fenêtrage et le bruit limitent la séparation des raies. Les niveaux ne sont pas étalonnés en dB(A).
+- `modulations` décrit les variations périodiques de l’amplitude autour d’une raie, avec centre de bande, fréquence, période et amplitude de la composante périodique en pourcentage de l’enveloppe moyenne.
+- `beats` donne les paires candidates, leur écart et la période théorique. Si `envelope_hz` vaut `null`, la modulation attendue n’a pas été corroborée. Une concordance reste compatible avec plusieurs mécanismes, dont une modulation d’amplitude d’une seule source.
+
+Les réglages de `[tracking]` sont indépendants de `[rotation]` et de la production des spectres ordinaires. Par défaut, le programme conserve jusqu’à 20 raies et 20 paires par capteur entre les bornes DSP (2 à 150 Hz). Il cherche des modulations de 0,33 à 2 Hz (environ 0,5 à 3 s), de profondeur minimale 12 %. Les modulations sans raie identifiable ou hors de cette plage peuvent donc échapper au suivi. La rétention reprend `[spectrum].retention_days`. Aucun son supplémentaire n’est conservé.

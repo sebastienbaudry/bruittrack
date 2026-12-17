@@ -202,7 +202,12 @@ class ClusterIndex:
         Returns:
             (cluster_id, is_new)
         """
+        peak = decode_fingerprint(fp).bin_peak
         for c_id, ref_fp in self.clusters.items():
+            # The peak is the big-endian uint16 after the version byte. Avoid
+            # allocating two decoded fingerprints for every unrelated cluster.
+            if abs(int.from_bytes(ref_fp[1:3], "big") - peak) > self.max_bin_delta:
+                continue
             if fingerprints_match(fp, ref_fp, self.max_bin_delta):
                 return c_id, False
 

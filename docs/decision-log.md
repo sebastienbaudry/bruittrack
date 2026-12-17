@@ -305,3 +305,74 @@ par id absorbe en fin de boucle. Garantit : le cluster canonique final est l'id 
   - **CLI (`__main__.py`)** : Affichage des clusters corrélés dans la commande `bruittrack discomfort-logs` (format texte et format `--json`).
   - **Tests (`tests/test_discomfort.py`)** : Tests unitaires et d'intégration validant le calcul SQL, l'API JSON, la présence des éléments UI et la sortie CLI. Suite complète portée à 190 tests 100% verts.
 
+## [2026-09-30] Détection Réseau Local : Support IPv6 LAN (/64) & Tailscale (CGNAT)
+- **Contexte & Problème identifié** :
+  - L'accès au tableau de bord web via nom d'hôte ou mDNS (`http://hpdebian:8760` / `http://hpdebian.local:8760`) sur un réseau local box fibre (Livebox, Freebox, SFR) bascule automatiquement en IPv6 (Happy Eyeballs / RFC 8305).
+  - Les adresses IPv6 globales (GUA en `2a01:...`) étaient erronément classées comme « externes » par `ipaddress.is_private`, activant le mode lecture seule (`IS_LOCAL = false`) et bloquant par intermittence l'enregistrement des signalements de gêne.
+- **Solution & Implémentation (`viz.py`)** :
+  - **Détection dynamique des sous-réseaux IPv6 locaux** (`get_local_interfaces_networks`) : Lecture directe de `/proc/net/if_inet6` sous Linux (instantané, stdlib pure, sans fork) pour identifier les préfixes `/64` assignés aux interfaces réseau du serveur.
+  - **Reconnaissance des clients locaux** (`is_local_client`) : Tout client IPv6 appartenant au même préfixe local `/64` que le serveur est automatiquement identifié comme local (autorisé en écriture).
+  - **Support Tailscale / CGNAT** : Prise en compte de la plage RFC 6598 `100.64.0.0/10`.
+  - **Retours d'erreur explicites** : Affichage du message d'erreur API retourné par le serveur dans `submitDiscomfort()`.
+  - **Tests (`tests/test_viz_api.py`)** : Couverture unitaire validant les détections IPv4 privées, Tailscale, sous-réseaux IPv6 locaux appariés et rejets externes.
+
+
+
+
+
+## 2026-12-16 — Contrôle de cadence ALSA et relecture historique
+
+Sur le T620, le périphérique annonçait 48 kHz mais le compteur hw_ptr avançait
+de 44 100 trames/s. CaptureClock interroge le sous-flux ALSA de capture du PID
+courant, écarte les changements de trigger et les retours de compteur. Après
+deux mesures concordantes à la cadence de secours, AudioCapture rouvre le flux
+une fois. Si le défaut persiste, interpolation stéréo continue vers la cadence
+nominale en amont du filtre BF et de la décimation exacte. Retour automatique
+au flux direct. Le changement réinitialise DSP, plancher, événement en cours
+et fenêtre de spectre. Réglages [audio] alternate_rate et clock_check_s.
+Ce contrôle dépend de /proc/asound et ne traite que les deux cadences prévues.
+Une transition peut précéder la détection d’environ une à deux secondes.
+
+Le démon garde une connexion SQLite sans transaction pour conserver les
+fichiers WAL sous son compte. Les échecs répétés sont temporisés, le lot reste
+en mémoire. Les comparaisons de clusters écartent les bins incompatibles sans
+modifier l’ordre des candidats. Le rendu PNG lit les fenêtres par lots et
+sépare les résolutions historiques incompatibles.
+
+Sur une copie SQLite hors ligne, exécuter
+`python tools/audit_clock_2026.py sauvegarde.db sortie`.
+L’outil est spécifique à la grille historique 2–150 Hz, 150 bandes de 5 s.
+Seules les séries contiguës de 12 fenêtres au minimum avec raie piézo
+dédoublée à 53,8/54,8 Hz (minima ≥ −27 dB relatifs et ≥ 9 dB au-dessus de
+la bande de 50 Hz) et concordance temporelle ≥ 70 % sont retenues.
+Une durée concorde à 0,04 bloc près avec un nombre entier de blocs de
+4 800 trames à 44 100 Hz. Ce sont des estimations, pas des mesures directes
+du compteur historique.
+
+Après examen, installer le JSON à côté de la base correspondante sous
+`<base>.rates.json` et relancer la visualisation. Enlever le JSON et relancer
+la visualisation rétablit la lecture brute. Conserver ce fichier avec cette
+base uniquement. Les agrégats SQLite originaux restent intacts. La fréquence
+corrigée vaut la fréquence brute × 147/160. Pour les spectres, projection
+des centres et maximum par composante en cas de collision. Les bandes
+au-delà de 137,8125 Hz sont indisponibles pendant ces intervalles.
+Les événements entièrement inclus exposent aussi raw_freq et frequency_scale.
+Les bins, empreintes, clusters, durées, délais, flags et captures de gêne
+restent ceux de l’acquisition. Ni le signal initial, ni la partie manquante
+du spectre ne sont reconstructibles. Aucun changement de schéma.
+
+## 2026-12-17 — Rotation équivalente
+
+La table SQLite rotation conserve une observation par fenêtre de 30 secondes du tampon stéréo existant. t0 indique le début Unix en secondes, rpm10 la vitesse équivalente en dixièmes de tour par minute, sensors un masque (1 air, 2 structure, 3 les deux). Zéro signale une signature non identifiée. Une absence de ligne signale une absence de mesure. Les écritures partagent les lots et la rétention du spectre. Aucun nouveau PCM. Environ 1,05 million de lignes/an si activé, soit un coût disque à surveiller. Désactivé par défaut dans la section [rotation].
+
+Le pic H5 fixe la vitesse équivalente (12 × fréquence en Hz). H2 et H5 doivent dépasser le contraste configuré et respecter le rapport 2,5. Confirmation par H1 ou H4 sur le même canal ou par les deux capteurs en accord. Les pics dominants concurrents peuvent masquer la famille. Le pas FFT de 0,01 Hz est une interpolation sur 30 s. La vitesse physique dépend de l’ordre mécanique réel.
+
+Depuis le répertoire du service, lancer « .venv/bin/python -m bruittrack.rotation --hours 168 » pour exporter sept jours de régimes au format CSV. Les heures sont locales avec décalage UTC. Deux fenêtres successives par défaut confirment les transitions. Les changements sont évalués par rapport à la médiane des dix dernières détections du régime. Les limites de la période interrogée tronquent les régimes. Une disparition peut résulter du masquage du signal. Elle ne prouve pas l’arrêt physique.
+
+## 2026-12-17 — Suivi spectral continu stéréo
+
+Ajout de la table SQLite `tracking(t0 INTEGER PRIMARY KEY, data BLOB NOT NULL)`. La clé est la seconde Unix de début de fenêtre. La file d’écriture partage les transactions par lots et la politique de rétention des spectres. Le format versionné limite les écritures sur le SSD. L’octet 1 de version précède deux blocs (air puis structure). Chaque bloc commence par trois compteurs uint8 puis les tableaux de raies, modulations et paires en petit-boutiste. Les structures et le décodeur sont dans `tracking.py`. Un bloc sans détection conserve ses trois compteurs nuls.
+
+La FFT de Hann sur 30 s est commune au suivi de rotation et au classement des raies. Le contraste local demandé est de 12 dB par défaut, abaissé de 2 dB pour le compagnon d’une raie dépassant le seuil de 3 dB avec un écart de niveau maximal de 12 dB. La seconde FFT sans fenêtre sert à isoler les bandes analytiques autour des raies. L’enveloppe est rééchantillonnée à 24 Hz, avec retrait d’une seconde à chaque extrémité. La modulation doit persister dans les deux moitiés. Une paire dont l’écart prédit la modulation à 0,06 Hz près permet un rapport à la médiane de 3,5. Sans cette prédiction, le rapport minimal est de 5 et la fréquence dominante doit rester stable dans les deux moitiés. Les associations restent exploratoires.
+
+Sur les 46 extraits de test, le T620 a traité une fenêtre en moyenne en 57 ms, avec une charge utile moyenne de 47 octets, soit environ 24 Mo sur 180 jours hors pages et index SQLite à ce rythme. Pas de nouvelle dépendance ni de stockage PCM additionnel.

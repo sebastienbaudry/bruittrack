@@ -440,6 +440,11 @@ class SpectrumAggregator:
         step = (self.max_hz - self.min_hz) / self.n_bands
         return self.min_hz + step * np.arange(self.n_bands + 1)
 
+    def reset(self) -> None:
+        """Discard the incomplete window at a clock discontinuity."""
+        self._reset_window(0.0)
+        self._started = False
+
     def _reset_window(self, t0: float) -> None:
         self._win_t0 = t0
         self._min_g = np.full(self.n_bands, np.inf)

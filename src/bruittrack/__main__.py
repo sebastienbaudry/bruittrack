@@ -182,7 +182,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     print(f"Capture : 48 kHz / 2 ch -> décimation x{config.audio.decimation} -> 1000 Hz")
     print(f"Base de données : {config.storage.db_path}")
 
-    engine.start()
+    with engine.store.keep_writer_open():
+        engine.start()
     return 0
 
 

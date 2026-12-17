@@ -8,6 +8,9 @@ device = ""
 
 # Taux d'échantillonnage de capture (Hz)
 sample_rate = 48000
+# Contrôle de la cadence matérielle ALSA et repli en cas de dérive USB
+alternate_rate = 44100
+clock_check_s = 0.5
 
 # Facteur de décimation exacte (48000 / 48 = 1000 Hz)
 decimation = 48
@@ -119,3 +122,21 @@ port = 8760
 
 # Jeton d'authentification optionnel pour sécuriser les modifications (POST /triage)
 # auth_token = "mon-jeton-secret"
+
+[rotation]
+enabled = false
+min_rpm = 435.0
+max_rpm = 483.0
+contrast_db = 12.0
+tolerance_hz = 0.06
+regime_step_rpm = 2.0
+confirmation = 2
+
+# Suivi stéréo toutes les 30 s, indépendant des déclarations et de [rotation].
+[tracking]
+enabled = true
+max_peaks = 20
+contrast_db = 12.0
+min_rate_hz = 0.33
+max_rate_hz = 2.0
+min_depth_pct = 12.0

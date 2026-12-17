@@ -16,6 +16,8 @@ class AudioConfig:
     decimation: int = 48
     block_size: int = 4800
     channels: int = 2
+    alternate_rate: int = 44100
+    clock_check_s: float = 0.5
 
     @property
     def fs_low(self) -> float:
@@ -81,6 +83,31 @@ class VizConfig:
 
 
 @dataclass
+class RotationConfig:
+    """Harmonic tracking on non-overlapping 30 second windows."""
+
+    enabled: bool = False
+    min_rpm: float = 435.0
+    max_rpm: float = 483.0
+    contrast_db: float = 12.0
+    tolerance_hz: float = 0.06
+    regime_step_rpm: float = 2.0
+    confirmation: int = 2
+
+
+@dataclass
+class TrackingConfig:
+    """Continuous stereo spectral summaries."""
+
+    enabled: bool = True
+    max_peaks: int = 20
+    contrast_db: float = 12.0
+    min_rate_hz: float = 0.33
+    max_rate_hz: float = 2.0
+    min_depth_pct: float = 12.0
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     dsp: DspConfig = field(default_factory=DspConfig)
@@ -88,11 +115,38 @@ class Config:
     storage: StorageConfig = field(default_factory=StorageConfig)
     spectrum: SpectrumConfig = field(default_factory=SpectrumConfig)
     viz: VizConfig = field(default_factory=VizConfig)
+    tracking: TrackingConfig = field(default_factory=TrackingConfig)
+    rotation: RotationConfig = field(default_factory=RotationConfig)
 
     def validate(self) -> None:
         """Validate configuration parameters."""
+        tr = self.tracking
+        if not (
+            type(tr.enabled) is bool
+            and type(tr.max_peaks) is int
+            and 1 <= tr.max_peaks <= 32
+            and 0 < tr.contrast_db <= 120
+            and 0.15 <= tr.min_rate_hz < tr.max_rate_hz <= 4
+            and 0 < tr.min_depth_pct <= 100
+        ):
+            raise ValueError("Paramètres de suivi spectral invalides")
+        rot = self.rotation
+        if (
+            not (
+                0 < rot.min_rpm < rot.max_rpm
+                and rot.max_rpm * 5 / 60 < self.dsp.freq_max
+                and 0 < rot.tolerance_hz < 1
+                and rot.contrast_db > 0
+                and rot.regime_step_rpm > 0
+                and rot.confirmation >= 1
+            )
+            and rot.enabled
+        ):
+            raise ValueError("Paramètres de rotation invalides")
         if self.audio.channels != 2:
             raise ValueError(f"Audio channels must be 2 (got {self.audio.channels})")
+        if not 0 < self.audio.clock_check_s < float("inf") or self.audio.alternate_rate <= 0:
+            raise ValueError("Cadence de secours ou intervalle de contrôle invalide")
         if self.audio.sample_rate <= 0:
             raise ValueError("Audio sample_rate must be > 0")
         if self.audio.decimation <= 0:
@@ -200,6 +254,8 @@ def load_config(config_path: str | Path | None = None) -> Config:
         decimation=int(audio_dict.get("decimation", 48)),
         block_size=int(audio_dict.get("block_size", 4800)),
         channels=int(audio_dict.get("channels", 2)),
+        alternate_rate=int(audio_dict.get("alternate_rate", AudioConfig.alternate_rate)),
+        clock_check_s=float(audio_dict.get("clock_check_s", AudioConfig.clock_check_s)),
     )
 
     # DSP
@@ -278,6 +334,8 @@ def load_config(config_path: str | Path | None = None) -> Config:
         storage=store_cfg,
         spectrum=spec_cfg,
         viz=viz_cfg,
+        tracking=TrackingConfig(**raw_data.get("tracking", {})),
+        rotation=RotationConfig(**raw_data.get("rotation", {})),
     )
     config.validate()
     return config

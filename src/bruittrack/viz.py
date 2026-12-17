@@ -28,15 +28,66 @@ MAX_POST_BODY = 64 * 1024  # 64 Ko max pour les corps de requêtes POST
 MAX_API_LIMIT = 50_000  # Plafond strict pour les requêtes paginées
 
 
-def is_local_client(client_ip: str | None) -> bool:
-    """Détermine si l'adresse IP du client provient du réseau local (LAN / loopback / link-local)."""
+# Plage Tailscale / Carrier-Grade NAT (RFC 6598)
+TAILSCALE_IPV4_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def get_local_interfaces_networks() -> list[ipaddress.IPv6Network]:
+    """Détecte les sous-réseaux IPv6 /64 assignés aux interfaces locales de la machine."""
+    networks: list[ipaddress.IPv6Network] = []
+    # 1. Linux : lecture directe de /proc/net/if_inet6 (instantané, stdlib pure, sans fork)
+    proc_inet6 = Path("/proc/net/if_inet6")
+    if proc_inet6.is_file():
+        try:
+            with open(proc_inet6, "r", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.strip().split()
+                    if len(parts) >= 6:
+                        raw_hex = parts[0]
+                        prefix_len = int(parts[2], 16)
+                        chunks = [raw_hex[i : i + 4] for i in range(0, 32, 4)]
+                        ip = ipaddress.IPv6Address(":".join(chunks))
+                        if not ip.is_loopback and not ip.is_link_local and not ip.is_multicast:
+                            net = ipaddress.IPv6Network(f"{ip}/{prefix_len}", strict=False)
+                            if net not in networks:
+                                networks.append(net)
+        except Exception:
+            pass
+    return networks
+
+
+def is_local_client(
+    client_ip: str | None,
+    local_ipv6_subnets: list[ipaddress.IPv6Network] | None = None,
+) -> bool:
+    """Détermine si l'adresse IP du client provient du réseau local (LAN / loopback / link-local / Tailscale / IPv6 LAN)."""
     if not client_ip:
         return False
     try:
         ip = ipaddress.ip_address(client_ip)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+
+        # 1. Loopback, réseaux privés RFC 1918 (10/8, 172.16/12, 192.168/16), ULA (fc00::/7), link-local
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return True
+
+        # 2. Tailscale / CGNAT (100.64.0.0/10)
+        if isinstance(ip, ipaddress.IPv4Address) and ip in TAILSCALE_IPV4_NET:
+            return True
+
+        # 3. Client IPv6 connecté depuis le même sous-réseau local (/64) que le serveur
+        if isinstance(ip, ipaddress.IPv6Address):
+            subnets = (
+                local_ipv6_subnets
+                if local_ipv6_subnets is not None
+                else get_local_interfaces_networks()
+            )
+            for net in subnets:
+                if ip in net:
+                    return True
+
+        return False
     except ValueError:
         return False
 
@@ -1081,7 +1132,8 @@ async function submitDiscomfort() {
       await fetchDiscomfortLogs();
       drawTimelineFull(false);
     } else {
-      alert('Erreur lors de l’enregistrement de la gêne');
+      const err = await res.json().catch(() => ({}));
+      alert(err.error || 'Erreur lors de l’enregistrement de la gêne');
     }
   } catch (e) {
     console.error('Erreur submitDiscomfort', e);

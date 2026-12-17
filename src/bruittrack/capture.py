@@ -6,11 +6,17 @@ Provides AudioCapture for live capture and MockAudioCapture for testing/simulati
 
 from __future__ import annotations
 
+import logging
 import queue
 import time
 from typing import Any
 
 import numpy as np
+
+from bruittrack.clock_rate import CaptureClock, StereoRateAdapter
+from bruittrack.config import AudioConfig
+
+logger = logging.getLogger(__name__)
 
 # Un bloc de capture est "lent" si sa lecture dure plus de 15 ms ;
 # le pipeline avertit apres SLOW_BLOCK_STREAK blocs lents consecutifs (M6).
@@ -107,6 +113,8 @@ class AudioCapture:
         channels: int = 2,
         block_size: int = 4800,
         slow_read_us: int = SLOW_READ_US,
+        alternate_rate: int = AudioConfig.alternate_rate,
+        clock_check_s: float = AudioConfig.clock_check_s,
     ) -> None:
         self.device = device
         self.sample_rate = sample_rate
@@ -116,6 +124,12 @@ class AudioCapture:
         self.last_read_us = 0
         self.consecutive_slow = 0
 
+        self.alternate_rate = alternate_rate
+        self.clock = CaptureClock(clock_check_s)
+        self.adapter: StereoRateAdapter | None = None
+        self.discontinuity = False
+        self._retried = False
+        self._mismatch = 0
         self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=100)
         self._stream: Any = None
         self._is_running = False
@@ -153,6 +167,8 @@ class AudioCapture:
         else:
             resolved_device = self.device
 
+        self.clock = CaptureClock(self.clock.interval)
+        self._queue = queue.Queue(maxsize=self._queue.maxsize)
         self._is_running = True
         self._stream = sd.InputStream(
             device=resolved_device,
@@ -176,12 +192,51 @@ class AudioCapture:
                 pass
             self._stream = None
 
+    def _check_rate(self, measured: float | None) -> bool:
+        """Reopen once on persistent drift, then normalize both channels if needed."""
+        if measured is None or self.alternate_rate >= self.sample_rate:
+            return False
+        expected = self.alternate_rate if self.adapter else self.sample_rate
+        other = self.sample_rate if self.adapter else self.alternate_rate
+        tolerance = (self.sample_rate - self.alternate_rate) / 4
+        if abs(measured - other) > tolerance:
+            self._mismatch = 0
+            return False
+        self._mismatch += 1
+        if self._mismatch < 2:
+            return False
+        self._mismatch = 0
+        self.discontinuity = True
+        logger.warning("Cadence ALSA mesurée %.1f Hz, attendue %d Hz", measured, expected)
+        if not self._retried:
+            self._retried = True
+            self.stop()
+            self.start()
+            logger.warning("Flux audio rouvert à %d Hz", self.sample_rate)
+        elif self.adapter is None:
+            self.adapter = StereoRateAdapter(other, self.sample_rate, self.block_size)
+            logger.warning("Conversion stéréo %d vers %d Hz activée", other, self.sample_rate)
+        else:
+            self.adapter = None
+            logger.warning("Cadence nominale rétablie, conversion désactivée")
+        return True
+
     def get_block(self, timeout: float = 0.5) -> np.ndarray | None:
-        """Fetch next captured audio block. Returns None if timed out."""
+        """Return a nominal stereo block without doing DSP on the callback thread."""
+        if self.adapter is not None:
+            ready = self.adapter.pop()
+            if ready is not None:
+                return ready
         try:
-            return self._queue.get(timeout=timeout)
+            block = self._queue.get(timeout=timeout)
         except queue.Empty:
             return None
+        if self._check_rate(self.clock.measure(time.monotonic())):
+            return None
+        if self.adapter is None:
+            return block
+        self.adapter.push(block)
+        return self.adapter.pop()
 
     def is_active(self) -> bool:
         """Check if stream is actively capturing."""

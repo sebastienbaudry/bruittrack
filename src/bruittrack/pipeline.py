@@ -17,7 +17,9 @@ from bruittrack.capture import SLOW_BLOCK_STREAK, AudioCapture, MockAudioCapture
 from bruittrack.config import Config
 from bruittrack.dsp import DspPipeline, FloorTracker, SpectrumAggregator, compute_channel_delay_ms
 from bruittrack.events import EventDetector, SoundEvent
+from bruittrack.rotation import WINDOW, estimate_spectrum, magnitude
 from bruittrack.store import EventStore
+from bruittrack.tracking import summarize
 
 logger = logging.getLogger("bruittrack.pipeline")
 
@@ -42,6 +44,8 @@ class Engine:
                 sample_rate=config.audio.sample_rate,
                 channels=config.audio.channels,
                 block_size=config.audio.block_size,
+                alternate_rate=config.audio.alternate_rate,
+                clock_check_s=config.audio.clock_check_s,
             )
 
         # DSP Pipeline
@@ -115,15 +119,18 @@ class Engine:
         # Retention: apply once at start, then daily during runtime
         self._last_retention_check = time.time()
         self._retention_interval_s = 86400.0
-        if config.storage.retention_days is not None:
+        self._tracking_days = config.spectrum.retention_days if config.tracking.enabled else None
+        if config.storage.retention_days is not None or self._tracking_days is not None:
             self.store.apply_retention(
                 config.storage.retention_days,
                 exemplars_dir=config.storage.exemplars_dir,
+                tracking_days=self._tracking_days,
                 spectrum_days=(config.spectrum.retention_days if config.spectrum.enabled else None),
             )
 
         self._is_running = False
         self._tick_count = 0
+        self._rotation_samples = 0
 
     def _load_cluster_index(self) -> None:
         """Reconstruct cluster index from SQLite at startup."""
@@ -149,6 +156,27 @@ class Engine:
 
         # 1. Process DSP
         psd1, psd2 = self.dsp.process_block(raw_block)
+
+        if self.config.rotation.enabled or self.config.tracking.enabled:
+            self._rotation_samples += len(raw_block) // self.config.audio.decimation
+            if self._rotation_samples >= self.dsp.snapshot_samples:
+                self._rotation_samples %= self.dsp.snapshot_samples
+                start = round(time.time() - WINDOW)
+                audio = self.dsp.audio_ring_30s
+                if np.isfinite(audio).all():
+                    spectrum = magnitude(audio, self.dsp.fs_low)
+                    if self.config.rotation.enabled:
+                        rpm10, mask = estimate_spectrum(spectrum, self.config.rotation)
+                        self.store.add_rotation(start, rpm10, mask)
+                    if self.config.tracking.enabled:
+                        try:
+                            data = summarize(audio, spectrum, self.config)
+                        except Exception:
+                            logger.exception("Fenêtre de suivi spectral perdue")
+                        else:
+                            self.store.add_tracking(start, data)
+                else:
+                    logger.warning("Suivi spectral ignoré, échantillons non finis")
 
         # 2. Update floor tracker
         self.floor_tracker.update(psd1, psd2)
@@ -184,10 +212,13 @@ class Engine:
             and self.config.spectrum.retention_days is not None
             and self.config.spectrum.retention_days > 0
         )
-        if has_retention and now_wall - self._last_retention_check >= self._retention_interval_s:
+        if (
+            has_retention or self._tracking_days is not None
+        ) and now_wall - self._last_retention_check >= self._retention_interval_s:
             self.store.apply_retention(
                 self.config.storage.retention_days,
                 exemplars_dir=self.config.storage.exemplars_dir,
+                tracking_days=self._tracking_days,
                 spectrum_days=(
                     self.config.spectrum.retention_days if self.config.spectrum.enabled else None
                 ),
@@ -240,6 +271,17 @@ class Engine:
                 if raw_block is None:
                     continue
 
+                if getattr(self.capture, "discontinuity", False):
+                    self.capture.discontinuity = False
+                    self.dsp.reset()
+                    self._rotation_samples = 0
+                    self.floor_tracker.reset()
+                    self.detector.is_active = False
+                    self.detector.active_ticks = self.detector.candidate_ticks = 0
+                    self.detector.cum_duration_s = 0.0
+                    if self.spectrum_agg is not None:
+                        self.spectrum_agg.reset()
+                self._check_capture_health()
                 psd1, psd2, em1, em2, events = self.step(raw_block)
 
                 if on_tick is not None:

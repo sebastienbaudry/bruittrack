@@ -29,6 +29,7 @@ from typing import Any, Self
 import numpy as np
 
 from bruittrack.events import FLAG_EXEMPLAR, FLAG_INVALID, FLAG_OVER_LEGAL, SoundEvent
+from bruittrack.rate_history import RateHistory
 
 
 @contextmanager
@@ -142,12 +143,17 @@ class EventStore:
         batch_timeout_s: float = 30.0,
     ) -> None:
         self.db_path = Path(db_path)
+        self.rates = RateHistory(self.db_path.with_name(self.db_path.name + ".rates.json"))
         self.batch_size = batch_size
         self.batch_timeout_s = batch_timeout_s
 
         self._buffer: list[SoundEvent] = []
+        self._tracking_buffer: list[tuple[int, bytes]] = []
+        self._rotation_buffer: list[tuple[int, int, int]] = []
         self._spec_buffer: list[tuple[float, float, int, bytes]] = []
         self._last_flush_time = time.monotonic()
+        self._retry_after = 0.0
+        self._failures = 0
         # RLock : _db() is re-entered by flush()/add_event() which already
         # hold the lock; a plain Lock would self-deadlock (:memory: path).
         self._lock = threading.RLock()
@@ -190,6 +196,16 @@ class EventStore:
         with cursor(self.db_path, readonly=readonly, timeout_s=timeout_s) as conn:
             yield conn
 
+    @contextmanager
+    def keep_writer_open(self) -> Iterator[None]:
+        """Keep WAL sidecars under the writer account without holding a transaction."""
+        if self._is_memory:
+            yield
+        else:
+            with self._db() as conn:
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                yield
+
     def _init_db(self) -> None:
         """Initialize tables and indices if not present."""
         with self._db() as conn:
@@ -218,6 +234,16 @@ class EventStore:
                     label TEXT DEFAULT '',
                     flags INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS tracking (
+                    t0 INTEGER PRIMARY KEY,
+                    data BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS rotation (
+                    t0 INTEGER PRIMARY KEY,
+                    rpm10 INTEGER NOT NULL,
+                    sensors INTEGER NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS spectrum (
@@ -249,6 +275,18 @@ class EventStore:
             self._buffer.append(event)
             self._maybe_do_flush()
 
+    def add_tracking(self, start: int, data: bytes) -> None:
+        """Queue a stereo spectral observation."""
+        with self._lock:
+            self._tracking_buffer.append((start, data))
+            self._maybe_do_flush()
+
+    def add_rotation(self, start: int, rpm10: int, sensors: int) -> None:
+        """Queue a 30 s observation, including explicit non-detections."""
+        with self._lock:
+            self._rotation_buffer.append((start, rpm10, sensors))
+            self._maybe_do_flush()
+
     def add_spectrum(self, t0: float, dur: float, n_bands: int, data: bytes) -> None:
         """Add a spectrum history row (blob uint8 n_bands×[min_g,max_g,min_d,max_d])."""
         with self._lock:
@@ -257,22 +295,39 @@ class EventStore:
 
     def _maybe_do_flush(self) -> None:
         """Déclenche le flush si l'un des deux buffers atteint la taille du lot."""
-        if len(self._buffer) >= self.batch_size or len(self._spec_buffer) >= self.batch_size:
+        if self._failures > 1 and time.monotonic() < self._retry_after:
+            return
+        if (
+            max(
+                len(self._tracking_buffer),
+                len(self._buffer),
+                len(self._spec_buffer),
+                len(self._rotation_buffer),
+            )
+            >= self.batch_size
+        ):
             self._do_flush()
 
     def maybe_flush(self) -> int:
         """Flush buffer if batch size or timeout condition is met."""
         now = time.monotonic()
         with self._lock:
+            if now < self._retry_after:
+                return 0
             if (
-                self._buffer or self._spec_buffer
+                self._buffer or self._spec_buffer or self._tracking_buffer or self._rotation_buffer
             ) and now - self._last_flush_time >= self.batch_timeout_s:
                 return self._do_flush()
             return 0
 
     def _do_flush(self) -> int:
         """Write buffered events + spectrum rows to SQLite (caller holds self._lock)."""
-        if not self._buffer and not self._spec_buffer:
+        if (
+            not self._buffer
+            and not self._spec_buffer
+            and not self._tracking_buffer
+            and not self._rotation_buffer
+        ):
             self._last_flush_time = time.monotonic()
             return 0
 
@@ -316,6 +371,16 @@ class EventStore:
                             """,
                             (c_id, time.time()),
                         )
+                if self._tracking_buffer:
+                    cursor_obj.executemany(
+                        "INSERT OR IGNORE INTO tracking(t0,data) VALUES (?,?)",
+                        self._tracking_buffer,
+                    )
+                if self._rotation_buffer:
+                    cursor_obj.executemany(
+                        "INSERT OR IGNORE INTO rotation(t0,rpm10,sensors) VALUES (?,?,?)",
+                        self._rotation_buffer,
+                    )
                 if spec_rows:
                     cursor_obj.executemany(
                         """
@@ -327,12 +392,22 @@ class EventStore:
                 conn.commit()
 
             # Only clear buffers after successful write
-            n_written = len(rows) + len(spec_rows)
+            n_written = (
+                len(rows) + len(spec_rows) + len(self._tracking_buffer) + len(self._rotation_buffer)
+            )
             self._buffer.clear()
             self._spec_buffer.clear()
+            self._tracking_buffer.clear()
+            self._rotation_buffer.clear()
             self._last_flush_time = time.monotonic()
+            self._retry_after = 0.0
+            self._failures = 0
             return n_written
         except Exception:
+            self._failures += 1
+            self._retry_after = time.monotonic() + self.batch_timeout_s
+            if self._mem_conn is not None:
+                self._mem_conn.rollback()
             import logging
 
             logging.getLogger(__name__).exception(
@@ -428,11 +503,28 @@ class EventStore:
                 return x
 
             merged_pairs: list[int] = []  # ids effectivement absorbes (fondu, non canonique)
+            # Keep the original merge order, excluding impossible peak pairs.
+            peaks: dict[int, int] = {}
+            buckets: dict[int, list[int]] = {}
+            for cid in cids:
+                if len(fps[cid]) == 16:
+                    peak = int.from_bytes(fps[cid][1:3], "big")
+                    peaks[cid] = peak
+                    buckets.setdefault(peak, []).append(cid)
             for i in range(len(cids)):
                 a = cids[i]
                 ra = _find(a)
                 fp_a = fps[a]  # membre (absorbe ou non) : laisse la chaine a~b~c fonctionner
-                for b in cids[i + 1 :]:
+                if a not in peaks:
+                    continue
+                peak = peaks[a]
+                candidates = (
+                    cid
+                    for key in range(peak - max_bin_delta, peak + max_bin_delta + 1)
+                    for cid in buckets.get(key, ())
+                    if cid > a
+                )
+                for b in sorted(candidates):
                     if _find(b) != b:
                         continue  # deja absorbe dans une classe
                     try:
@@ -539,6 +631,10 @@ class EventStore:
             results = []
             for row in conn.execute(query, params).fetchall():
                 d = dict(row)
+                if self.rates.applies(d["t0"], d["dur"] / self.rates.scale):
+                    d["raw_freq"] = d["freq"]
+                    d["frequency_scale"] = self.rates.scale
+                    d["freq"] = round(d["freq"] * self.rates.scale, 2)
                 flags_val = int(d.get("flags") or 0)
                 d["over_legal"] = bool(flags_val & FLAG_OVER_LEGAL)
                 d["is_invalid"] = bool(flags_val & FLAG_INVALID)
@@ -588,7 +684,15 @@ class EventStore:
                     "t0": row["t0"],
                     "dur": row["dur"] * step,
                     "n_bands": row["n_bands"],
-                    "data": base64.b64encode(bytes(row["data"])).decode("ascii"),
+                    "data": base64.b64encode(
+                        self.rates.spectrum(row["t0"], row["dur"], row["data"])
+                    ).decode("ascii"),
+                    **(
+                        {"frequency_scale": self.rates.scale}
+                        if row["n_bands"] == self.rates.bands
+                        and self.rates.applies(row["t0"], row["dur"])
+                        else {}
+                    ),
                 }
                 for row in raw_rows
             ]
@@ -612,72 +716,69 @@ class EventStore:
         """
         self.flush()
         target_width = max(10, min(int(target_width), 4000))
-        query = "SELECT t0, dur, data FROM spectrum WHERE 1=1"
-        params: list[Any] = []
+        # Avoid mixing incompatible historical grids or materializing a year of blobs.
+        query = "SELECT t0, dur, data FROM spectrum WHERE n_bands=?"
+        params: list[Any] = [n_bands]
         if since is not None:
             query += " AND t0 >= ?"
             params.append(since)
         if until is not None:
             query += " AND t0 <= ?"
             params.append(until)
-        query += " ORDER BY t0 ASC"
-
-        with self._db(readonly=True) as conn:
-            rows = conn.execute(query, params).fetchall()
-
-        if not rows:
-            empty = np.full((n_bands, target_width, 3), [8, 12, 18], dtype=np.uint8)
-            return encode_png_rgb(empty)
-
-        n_slices = len(rows)
-        raw_bytes = b"".join(r["data"] for r in rows)
-        arr = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(n_slices, n_bands, 4)
-
-        if channel in ("l", "1", "g", "in1", "left"):
-            data_2d = arr[:, :, 1]
-        elif channel in ("d", "2", "r", "in2", "right"):
-            data_2d = arr[:, :, 3]
-        elif channel in ("none", "neither", "0"):
-            data_2d = np.zeros((n_slices, n_bands), dtype=np.uint8)
-        else:
-            data_2d = np.maximum(arr[:, :, 1], arr[:, :, 3])
-
         edges = np.linspace(min_hz, max_hz, n_bands + 1)
-        if f_lo is not None or f_hi is not None:
-            f0 = max(min_hz, float(f_lo) if f_lo is not None else min_hz)
-            f1 = min(max_hz, float(f_hi) if f_hi is not None else max_hz)
-            b0 = int(np.clip(np.searchsorted(edges, f0, side="left"), 0, n_bands - 1))
-            b1 = int(np.clip(np.searchsorted(edges, f1, side="right"), 1, n_bands))
-            data_2d = data_2d[:, b0:b1]
-
-        n_kept_bands = data_2d.shape[1]
-
-        # Calcul des positions temporelles exactes en pixels selon [since, until]
-        t0s = np.fromiter((r["t0"] for r in rows), dtype=np.float64, count=n_slices)
-        durs = np.fromiter((r["dur"] for r in rows), dtype=np.float64, count=n_slices)
-
-        t_base = float(since if since is not None else t0s[0])
-        t_end = float(until if until is not None else (t0s[-1] + durs[-1]))
-        total_span = max(1.0, t_end - t_base)
-
-        x0s = np.clip(
-            np.round((t0s - t_base) / total_span * target_width).astype(int), 0, target_width - 1
+        b0 = (
+            0
+            if f_lo is None
+            else int(np.clip(np.searchsorted(edges, f_lo, side="left"), 0, n_bands - 1))
         )
-        x1s = np.clip(
-            np.round((t0s + durs - t_base) / total_span * target_width).astype(int),
-            x0s + 1,
-            target_width,
+        b1 = (
+            n_bands
+            if f_hi is None
+            else int(np.clip(np.searchsorted(edges, f_hi, side="right"), b0 + 1, n_bands))
         )
-
-        matrix = np.zeros((target_width, n_kept_bands), dtype=np.uint8)
-
-        # Max-pooling temporel pixel-exact (gère les heures futures et les trous)
-        if np.all(x1s - x0s <= 1):
-            np.maximum.at(matrix, x0s, data_2d)
-        else:
-            for j in range(n_slices):
-                xa, xb = x0s[j], x1s[j]
-                matrix[xa:xb] = np.maximum(matrix[xa:xb], data_2d[j])
+        matrix = np.zeros((target_width, b1 - b0), dtype=np.uint8)
+        with self._db(readonly=True) as conn:
+            if since is None or until is None:
+                bounds = query.replace("t0, dur, data", "t0, dur")
+                first = conn.execute(bounds + " ORDER BY t0 ASC LIMIT 1", params).fetchone()
+                if first is None:
+                    return encode_png_rgb(SPECTRUM_COLORMAP[matrix.T])
+                last = conn.execute(bounds + " ORDER BY t0 DESC LIMIT 1", params).fetchone()
+                if since is None:
+                    since = first["t0"]
+                if until is None:
+                    until = last["t0"] + last["dur"]
+            scale = target_width / max(1.0, until - since)
+            cur = conn.execute(query + " ORDER BY t0 ASC", params)
+            while rows := cur.fetchmany(2048):
+                rows = [r for r in rows if len(r["data"]) == 4 * n_bands]
+                if not rows:
+                    continue
+                arr = np.frombuffer(b"".join(r["data"] for r in rows), np.uint8).reshape(
+                    -1, n_bands, 4
+                )
+                if channel in ("l", "1", "g", "in1", "left"):
+                    values = arr[:, :, 1]
+                elif channel in ("d", "2", "r", "in2", "right"):
+                    values = arr[:, :, 3]
+                elif channel in ("none", "neither", "0"):
+                    continue
+                else:
+                    values = np.maximum(arr[:, :, 1], arr[:, :, 3])
+                if self.rates.bands == n_bands:
+                    mask = np.array([self.rates.applies(r["t0"], r["dur"]) for r in rows])
+                    if mask.any():
+                        values = values.copy()
+                        values[mask] = self.rates.project(values[mask])
+                values = values[:, b0:b1]
+                ts = np.array([r["t0"] for r in rows]) - since
+                durations = np.array([r["dur"] for r in rows])
+                x0 = np.clip(np.rint(ts * scale).astype(int), 0, target_width - 1)
+                x1 = np.clip(np.rint((ts + durations) * scale).astype(int), x0 + 1, target_width)
+                np.maximum.at(matrix, x0, values)
+                for j in np.flatnonzero(x1 > x0 + 1):
+                    sub = matrix[x0[j] + 1 : x1[j]]
+                    np.maximum(sub, values[j], out=sub)
 
         # Inverser l'axe Y : fréquences hautes en haut, infrasons en bas
         img_bands = np.flipud(matrix.T)  # shape (n_kept_bands, target_width)
@@ -730,6 +831,7 @@ class EventStore:
         """Get summary list of all clusters (thread-safe read)."""
         self.flush()
         with self._db(readonly=True) as conn:
+            conn.create_function("event_hz", 3, self.rates.event_frequency)
             rows = [
                 dict(row)
                 for row in conn.execute(
@@ -739,7 +841,7 @@ class EventStore:
                         COUNT(e.id) as event_count,
                         MIN(e.t0) as first_seen,
                         MAX(e.t0) as last_seen,
-                        ROUND(AVG(e.freq), 2) as avg_freq,
+                        ROUND(AVG(event_hz(e.freq,e.t0,e.dur)), 2) as avg_freq,
                         ROUND(MAX(e.lvl_g), 1) as max_lvl_g,
                         ROUND(MAX(e.lvl_d), 1) as max_lvl_d,
                         COALESCE(c.label, '') as label,
@@ -807,6 +909,7 @@ class EventStore:
         retention_days: float | None = None,
         exemplars_dir: str | Path | None = None,
         spectrum_days: float | None = None,
+        tracking_days: float | None = None,
     ) -> int:
         """Delete events and/or spectrum rows older than retention periods.
 
@@ -826,7 +929,16 @@ class EventStore:
                 deleted_spectrum = conn.execute(
                     "DELETE FROM spectrum WHERE t0 < ?", (cutoff_spec,)
                 ).rowcount
-            if deleted_events > 0 or deleted_spectrum > 0:
+                conn.execute("DELETE FROM rotation WHERE t0 < ?", (cutoff_spec,))
+            days = spectrum_days if tracking_days is None else tracking_days
+            if days is not None and days > 0:
+                conn.execute("DELETE FROM tracking WHERE t0 < ?", (time.time() - days * 86400,))
+            if (
+                (days or 0) > 0
+                or deleted_events > 0
+                or deleted_spectrum > 0
+                or (spectrum_days or 0) > 0
+            ):
                 conn.commit()
         if deleted_events > 0 and exemplars_dir is not None:
             self.prune_orphaned_exemplars(exemplars_dir)
@@ -904,6 +1016,7 @@ class EventStore:
         sdir = Path(snapshots_dir) if snapshots_dir else None
         with self._db(readonly=True) as conn:
             rows = [dict(row) for row in conn.execute(query, params).fetchall()]
+            conn.create_function("event_hz", 3, self.rates.event_frequency)
             for r in rows:
                 t0_val = r["t0"]
                 cl_rows = conn.execute(
@@ -911,7 +1024,7 @@ class EventStore:
                     SELECT
                         e.cluster,
                         COUNT(e.id) AS event_count,
-                        ROUND(AVG(e.freq), 1) AS avg_freq,
+                        ROUND(AVG(event_hz(e.freq,e.t0,e.dur)), 1) AS avg_freq,
                         ROUND(MAX(MAX(e.lvl_g, e.lvl_d)), 1) AS max_emergence,
                         COALESCE(c.label, '') AS label
                     FROM events e

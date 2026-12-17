@@ -645,6 +645,8 @@ def test_p1_legal_report_api_endpoint(viz_server) -> None:
 
 def test_is_local_client_detection() -> None:
     """Vérifie la distinction précise entre adresses IP locales/privées et publiques."""
+    import ipaddress
+
     from bruittrack.viz import is_local_client
 
     # Local / Privé / Loopback / Link-local
@@ -659,11 +661,26 @@ def test_is_local_client_detection() -> None:
     assert is_local_client("fe80::28c:faff:fed2:3e85") is True
     assert is_local_client("::ffff:192.168.1.30") is True
 
+    # Tailscale / Carrier-Grade NAT (RFC 6598)
+    assert is_local_client("100.64.0.1") is True
+    assert is_local_client("100.100.1.2") is True
+    assert is_local_client("100.127.255.254") is True
+
+    # IPv6 GUA local subnet match
+    local_subnets = [ipaddress.IPv6Network("2a01:cb05:8593:600::/64")]
+    assert (
+        is_local_client("2a01:cb05:8593:600:1175:46d9:d8c1:3a36", local_ipv6_subnets=local_subnets)
+        is True
+    )
+    assert (
+        is_local_client("2a01:cb05:8593:999:1175:46d9:d8c1:3a36", local_ipv6_subnets=local_subnets)
+        is False
+    )
+
     # Externe / Public
     assert is_local_client("93.174.93.12") is False
     assert is_local_client("8.8.8.8") is False
     assert is_local_client("51.77.52.145") is False
-    assert is_local_client("2a01:cb05:8593:600:1175:46d9:d8c1:3a36") is False
     assert is_local_client("::ffff:93.174.93.12") is False
 
     # Invalide / None
