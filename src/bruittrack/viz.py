@@ -1155,7 +1155,6 @@ async function postLocal(url, options) {
   return response;
 }
 async function wakePc() {
-  if (!IS_LOCAL) { alert("Modifications interdites depuis l'extérieur (mode lecture seule)."); return; }
   const btn = document.getElementById('wakePc');
   const original = btn.textContent;
   btn.disabled = true;
@@ -2715,7 +2714,6 @@ function initAutoRefresh() {
 // Initial : fit hi-DPI puis fetch + auto-refresh configuré
 if (!EXEMPLARS_ENABLED) { const th = document.getElementById('audioTh'); if (th) th.remove(); }
 if (!IS_LOCAL) { const rb = document.getElementById('readonlyBadge'); if (rb) rb.style.display = 'inline-block'; }
-if (!IS_LOCAL) { const wp = document.getElementById('wakePc'); if (wp) wp.style.display = 'none'; }
 __MONITOR_JS__
 </script>
 </body>
@@ -3031,15 +3029,16 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
-        if not self._is_local_request():
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        # Wake-on-Lan : seule action autorisée aussi depuis l'extérieur (DDNS No-IP),
+        # sous les mêmes gardes d'authentification/CSRF que les autres actions.
+        if not self._is_local_request() and path != "/api/wol":
             self._send_json(
                 {"error": "Modifications interdites depuis l'extérieur (lecture seule)"},
                 status=403,
             )
             return
-
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
 
         if not self._check_auth():
             return
