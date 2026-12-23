@@ -128,7 +128,7 @@ details.mpanel>summary{margin-top:0}
   #spectres .card{overflow-x:auto}
 }
 
-.reader #report,.reader button[onclick^="triageCluster"]{display:none}
+.reader #report,.reader #wakePc,.reader button[onclick^="triageCluster"]{display:none}
 #suivi table,#journal table{min-width:0}
 #journal .sensorGrid th{position:static}
 #journal .sensorGrid td{min-width:0;padding:7px 4px}

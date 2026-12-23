@@ -12,6 +12,7 @@ import ipaddress
 import json
 import logging
 import math
+import socket
 import time
 import urllib.parse
 import wave
@@ -281,6 +282,7 @@ __MONITOR_CSS__
       </select>
     </label>
     <button class="btn" onclick="refreshAll(true)" title="Actualiser" aria-label="Actualiser">↻</button>
+    <button class="btn" id="wakePc" onclick="wakePc()" title="Wake-on-LAN — réveille le PC ASUS">⏻ Réveiller</button>
   </div>
 </header>
 
@@ -1151,6 +1153,26 @@ async function postLocal(url, options) {
     if (response.status === 401) writeToken = '';
   }
   return response;
+}
+async function wakePc() {
+  if (!IS_LOCAL) { alert("Modifications interdites depuis l'extérieur (mode lecture seule)."); return; }
+  const btn = document.getElementById('wakePc');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Réveil…';
+  try {
+    const r = await postLocal('/api/wol', { method: 'POST' });
+    if (r.ok) {
+      btn.textContent = '✓ PC réveillé';
+    } else {
+      let msg = 'Échec du réveil';
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) {}
+      btn.textContent = '✗ ' + msg;
+    }
+  } catch (e) {
+    btn.textContent = '✗ Erreur réseau';
+  }
+  setTimeout(() => { btn.disabled = false; btn.textContent = original; }, 4000);
 }
 function escapeLabel(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -2693,6 +2715,7 @@ function initAutoRefresh() {
 // Initial : fit hi-DPI puis fetch + auto-refresh configuré
 if (!EXEMPLARS_ENABLED) { const th = document.getElementById('audioTh'); if (th) th.remove(); }
 if (!IS_LOCAL) { const rb = document.getElementById('readonlyBadge'); if (rb) rb.style.display = 'inline-block'; }
+if (!IS_LOCAL) { const wp = document.getElementById('wakePc'); if (wp) wp.style.display = 'none'; }
 __MONITOR_JS__
 </script>
 </body>
@@ -3028,6 +3051,23 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
             not in {f"{scheme}://{self.headers.get('Host', '')}" for scheme in ("http", "https")}
         ):
             self._send_json({"error": "Origine refusée"}, status=403)
+            return
+        if path == "/api/wol":
+            try:
+                mac = (getattr(self.config.viz, "wol_mac", "") or "").strip()
+                mac_bytes = bytes.fromhex(mac.replace(":", "").replace("-", ""))
+                if len(mac_bytes) != 6:
+                    raise ValueError("adresse MAC WoL invalide")
+                packet = bytes([255]) * 6 + mac_bytes * 16
+                for _ in range(3):
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                        sock.sendto(packet, ("255.255.255.255", 9))
+                logger.info("Magic packet WoL envoyé pour %s", mac)
+                self._send_json({"ok": True})
+            except Exception as e:
+                logger.error("WoL échoué: %s", e)
+                self._send_json({"error": "Échec du Wake-on-LAN"}, status=500)
             return
         if path == "/api/discomfort":
             content_length_hdr = self.headers.get("Content-Length")

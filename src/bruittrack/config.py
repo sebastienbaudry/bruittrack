@@ -80,6 +80,7 @@ class VizConfig:
     host: str = "127.0.0.1"
     port: int = 8760
     auth_token: str | None = None
+    wol_mac: str = "b0:82:e2:0b:a3:04"  # Wake-on-Lan : PC ASUS à réveiller
 
 
 @dataclass
@@ -325,6 +326,7 @@ def load_config(config_path: str | Path | None = None) -> Config:
         host=str(viz_dict.get("host", "127.0.0.1")),
         port=int(viz_dict.get("port", 8760)),
         auth_token=str(token_val).strip() if token_val else None,
+        wol_mac=str(viz_dict.get("wol_mac", "b0:82:e2:0b:a3:04")),
     )
 
     config = Config(
