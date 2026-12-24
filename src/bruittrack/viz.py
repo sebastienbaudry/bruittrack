@@ -32,6 +32,17 @@ logger = logging.getLogger("bruittrack.viz")
 MAX_POST_BODY = 64 * 1024  # 64 Ko max pour les corps de requêtes POST
 MAX_API_LIMIT = 50_000  # Plafond strict pour les requêtes paginées
 
+# Mise en veille du PC par SSH : le PC s'endort pendant l'ordre, donc ssh peut perdre son
+# canal avant de rendre la main. Ces messages (rc 255) signalent une veille bien lancée,
+# à l'inverse d'un refus d'authentification ou d'un hôte injoignable.
+SLEEP_CUTOFF_HINTS = (
+    "connection closed",
+    "closed by remote host",
+    "connection reset",
+    "broken pipe",
+    "kex_exchange_identification",
+)
+
 
 PRIVATE_LAN = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -3112,16 +3123,26 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
             cmd += [target, "rundll32.exe powrprof.dll,SetSuspendState 0,1,0"]
             try:
                 done = subprocess.run(cmd, capture_output=True, text=True, timeout=12, check=False)
-                if done.returncode != 0:
-                    raise RuntimeError(done.stderr.strip() or f"ssh code {done.returncode}")
             except subprocess.TimeoutExpired:
                 # La machine s'endort avant de répondre à ssh : c'est le comportement attendu.
-                pass
+                done = None
             except Exception as e:
                 logger.error("Veille échouée: %s", e)
                 self._send_json({"error": "Échec de la mise en veille"}, status=500)
                 return
-            logger.info("Veille demandée pour %s", target)
+            if done is not None and done.returncode != 0:
+                detail = (done.stderr or done.stdout or "").strip()
+                if not any(hint in detail.lower() for hint in SLEEP_CUTOFF_HINTS):
+                    logger.error("Veille échouée: %s", detail or f"ssh code {done.returncode}")
+                    self._send_json({"error": "Échec de la mise en veille"}, status=500)
+                    return
+                # Le PC s'est endormi pendant l'ordre : ssh perd le canal avant de rendre la
+                # main (rc 255 + « Connection closed »). La veille a bien été déclenchée.
+                logger.info(
+                    "Veille demandée pour %s (canal ssh coupé pendant l'ordre: %s)", target, detail
+                )
+            else:
+                logger.info("Veille demandée pour %s", target)
             self._send_json({"ok": True})
             return
         if path == "/api/discomfort":

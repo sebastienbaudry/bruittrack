@@ -896,6 +896,26 @@ def test_sleep_api_accepts_ssh_timeout(tmp_path, monkeypatch) -> None:
     assert status == 200 and payload == {"ok": True}
 
 
+def test_sleep_api_accepts_ssh_cutoff(tmp_path, monkeypatch) -> None:
+    """Le PC s'endort pendant l'ordre : ssh perd le canal (rc 255) → succès."""
+    server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "")
+    import bruittrack.viz as viz_module
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 255, stdout="", stderr="client_loop: send disconnect: Connection reset by peer"
+        )
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/sleep")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+
+
 def test_sleep_api_reports_ssh_failure(tmp_path, monkeypatch) -> None:
     server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "")
     import bruittrack.viz as viz_module
