@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import socket
+import subprocess
 import time
 import urllib.parse
 import wave
@@ -283,6 +284,7 @@ __MONITOR_CSS__
     </label>
     <button class="btn" onclick="refreshAll(true)" title="Actualiser" aria-label="Actualiser">↻</button>
     <button class="btn" id="wakePc" onclick="wakePc()" title="Wake-on-LAN — réveille le PC ASUS">⏻ Réveiller</button>
+    <button class="btn" id="sleepPc" onclick="sleepPc()" title="Mise en veille — endort le PC ASUS">🌙 Veille</button>
   </div>
 </header>
 
@@ -1165,6 +1167,26 @@ async function wakePc() {
       btn.textContent = '✓ PC réveillé';
     } else {
       let msg = 'Échec du réveil';
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) {}
+      btn.textContent = '✗ ' + msg;
+    }
+  } catch (e) {
+    btn.textContent = '✗ Erreur réseau';
+  }
+  setTimeout(() => { btn.disabled = false; btn.textContent = original; }, 4000);
+}
+async function sleepPc() {
+  const btn = document.getElementById('sleepPc');
+  if (!confirm('Mettre le PC ASUS en veille ?')) return;
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Veille…';
+  try {
+    const r = await postLocal('/api/sleep', { method: 'POST' });
+    if (r.ok) {
+      btn.textContent = '✓ PC en veille';
+    } else {
+      let msg = 'Échec de la veille';
       try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) {}
       btn.textContent = '✗ ' + msg;
     }
@@ -3033,7 +3055,8 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         path = parsed.path
         # Wake-on-Lan : seule action autorisée aussi depuis l'extérieur (DDNS No-IP),
         # sous les mêmes gardes d'authentification/CSRF que les autres actions.
-        if not self._is_local_request() and path != "/api/wol":
+        # La veille (SSH) suit exactement la même règle.
+        if not self._is_local_request() and path not in ("/api/wol", "/api/sleep"):
             self._send_json(
                 {"error": "Modifications interdites depuis l'extérieur (lecture seule)"},
                 status=403,
@@ -3067,6 +3090,39 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 logger.error("WoL échoué: %s", e)
                 self._send_json({"error": "Échec du Wake-on-LAN"}, status=500)
+            return
+        if path == "/api/sleep":
+            target = (getattr(self.config.viz, "sleep_ssh_target", "") or "").strip()
+            key = (getattr(self.config.viz, "sleep_ssh_key", "") or "").strip()
+            if not target:
+                self._send_json({"error": "Veille non configurée"}, status=500)
+                return
+            cmd = [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+            ]
+            if key:
+                cmd += ["-i", key]
+            # SetSuspendState(0 = veille, 1 = forcé, 0 = événements de réveil autorisés)
+            cmd += [target, "rundll32.exe powrprof.dll,SetSuspendState 0,1,0"]
+            try:
+                done = subprocess.run(cmd, capture_output=True, text=True, timeout=12, check=False)
+                if done.returncode != 0:
+                    raise RuntimeError(done.stderr.strip() or f"ssh code {done.returncode}")
+            except subprocess.TimeoutExpired:
+                # La machine s'endort avant de répondre à ssh : c'est le comportement attendu.
+                pass
+            except Exception as e:
+                logger.error("Veille échouée: %s", e)
+                self._send_json({"error": "Échec de la mise en veille"}, status=500)
+                return
+            logger.info("Veille demandée pour %s", target)
+            self._send_json({"ok": True})
             return
         if path == "/api/discomfort":
             content_length_hdr = self.headers.get("Content-Length")

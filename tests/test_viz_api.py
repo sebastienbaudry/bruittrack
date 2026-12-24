@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import sqlite3
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -19,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bruittrack.config import Config, StorageConfig
+from bruittrack.config import Config, StorageConfig, VizConfig
 from bruittrack.events import FLAG_OVER_LEGAL, SoundEvent
 from bruittrack.store import EventStore
 from bruittrack.viz import BruitTrackHandler
@@ -800,3 +801,124 @@ def test_monitor_bounds(viz_server, query: str) -> None:
     with pytest.raises(urllib.error.HTTPError) as error:
         _get_json(base, "/api/monitor?" + query)
     assert error.value.code == 400
+
+
+def _sleep_server(tmp_path, target: str, key: str, external: bool = False):
+    """Serveur de viz avec la veille SSH configurée sur une cible bidon."""
+    store = _seed_store(tmp_path)
+    config = Config(
+        storage=StorageConfig(db_path=str(tmp_path / "viz.db")),
+        viz=VizConfig(sleep_ssh_target=target, sleep_ssh_key=key),
+    )
+
+    class _Handler(BruitTrackHandler):
+        def setup(self):
+            super().setup()
+            if external:
+                self.client_address = ("93.174.93.12", 54321)
+
+    handler = type("HandlerSleep", (_Handler,), {"store": store, "config": config})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}", store
+
+
+def test_sleep_api_allowed_from_outside(tmp_path, monkeypatch) -> None:
+    """Depuis l'extérieur (DDNS), la veille reste permise comme le réveil."""
+    server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "", external=True)
+    import bruittrack.viz as viz_module
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/sleep")
+        other_status, _ = _post(base, "/api/discomfort")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+    assert other_status == 403  # les autres écritures restent interdites
+
+
+def _post(base: str, path: str):
+    req = urllib.request.Request(base + path, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read().decode("utf-8"))
+
+
+def test_sleep_api_runs_ssh_suspend(tmp_path, monkeypatch) -> None:
+    """Le bouton Veille endort le PC via ssh + SetSuspendState."""
+    server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "/home/x/.ssh/veille")
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/sleep")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+    assert len(seen) == 1
+    cmd = seen[0]
+    assert cmd[0] == "ssh" and cmd[-2] == "sebas@asus.local"
+    assert cmd[-1] == "rundll32.exe powrprof.dll,SetSuspendState 0,1,0"
+    assert "/home/x/.ssh/veille" in cmd
+
+
+def test_sleep_api_accepts_ssh_timeout(tmp_path, monkeypatch) -> None:
+    """La machine s'endort avant de répondre : le timeout ssh est un succès."""
+    server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "")
+    import bruittrack.viz as viz_module
+
+    def fake_run(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 12))
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/sleep")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+
+
+def test_sleep_api_reports_ssh_failure(tmp_path, monkeypatch) -> None:
+    server, base, store = _sleep_server(tmp_path, "sebas@asus.local", "")
+    import bruittrack.viz as viz_module
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 255, stdout="", stderr="ssh: connect timed out")
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/sleep")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 500 and payload["error"] == "Échec de la mise en veille"
+
+
+def test_sleep_api_unconfigured(tmp_path) -> None:
+    server, base, store = _sleep_server(tmp_path, "", "")
+    try:
+        status, payload = _post(base, "/api/sleep")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 500 and payload["error"] == "Veille non configurée"

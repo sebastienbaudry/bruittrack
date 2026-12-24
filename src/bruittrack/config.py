@@ -81,6 +81,8 @@ class VizConfig:
     port: int = 8760
     auth_token: str | None = None
     wol_mac: str = "b0:82:e2:0b:a3:04"  # Wake-on-Lan : PC ASUS à réveiller
+    sleep_ssh_target: str = ""  # Veille : cible SSH du même PC (ex. sebas@DESKTOP-9R3RMDG.local)
+    sleep_ssh_key: str = ""  # Clé privée SSH utilisée pour la mise en veille
 
 
 @dataclass
@@ -327,6 +329,8 @@ def load_config(config_path: str | Path | None = None) -> Config:
         port=int(viz_dict.get("port", 8760)),
         auth_token=str(token_val).strip() if token_val else None,
         wol_mac=str(viz_dict.get("wol_mac", "b0:82:e2:0b:a3:04")),
+        sleep_ssh_target=str(viz_dict.get("sleep_ssh_target", "")).strip(),
+        sleep_ssh_key=str(viz_dict.get("sleep_ssh_key", "")).strip(),
     )
 
     config = Config(
