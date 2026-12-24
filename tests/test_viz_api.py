@@ -933,6 +933,165 @@ def test_sleep_api_reports_ssh_failure(tmp_path, monkeypatch) -> None:
     assert status == 500 and payload["error"] == "Échec de la mise en veille"
 
 
+def _shutdown_server(
+    tmp_path,
+    sleep_target: str = "",
+    sleep_key: str = "",
+    target: str = "",
+    key: str = "",
+    external: bool = False,
+):
+    """Serveur de viz avec l'extinction (et la veille) configurées sur des cibles bidon."""
+    store = _seed_store(tmp_path)
+    config = Config(
+        storage=StorageConfig(db_path=str(tmp_path / "viz.db")),
+        viz=VizConfig(
+            sleep_ssh_target=sleep_target,
+            sleep_ssh_key=sleep_key,
+            shutdown_ssh_target=target,
+            shutdown_ssh_key=key,
+        ),
+    )
+
+    class _Handler(BruitTrackHandler):
+        def setup(self):
+            super().setup()
+            if external:
+                self.client_address = ("93.174.93.12", 54321)
+
+    handler = type("HandlerShutdown", (_Handler,), {"store": store, "config": config})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}", store
+
+
+def test_shutdown_api_runs_ssh_shutdown(tmp_path, monkeypatch) -> None:
+    """Le bouton Éteindre reprend la cible et la clé de la veille, et lance shutdown."""
+    server, base, store = _shutdown_server(
+        tmp_path, sleep_target="sebas@asus.local", sleep_key="/home/x/.ssh/veille"
+    )
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+    cmd = seen[0]
+    assert cmd[0] == "ssh" and cmd[-2] == "sebas@asus.local"
+    assert cmd[-1] == "shutdown /s /f /t 0"
+    assert "/home/x/.ssh/veille" in cmd
+
+
+def test_shutdown_api_uses_dedicated_target(tmp_path, monkeypatch) -> None:
+    """Une cible/clé dédiée à l'extinction prime sur celles de la veille."""
+    server, base, store = _shutdown_server(
+        tmp_path,
+        sleep_target="sebas@asus.local",
+        sleep_key="/home/x/.ssh/veille",
+        target="sebas@autre.local",
+        key="/home/x/.ssh/extinction",
+    )
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+    assert seen[0][-2] == "sebas@autre.local"
+    assert "/home/x/.ssh/extinction" in seen[0]
+
+
+def test_shutdown_api_allowed_from_outside(tmp_path, monkeypatch) -> None:
+    """Depuis l'extérieur, l'extinction reste permise comme le réveil et la veille."""
+    server, base, store = _shutdown_server(tmp_path, sleep_target="sebas@asus.local", external=True)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+
+
+def test_shutdown_api_accepts_ssh_cutoff(tmp_path, monkeypatch) -> None:
+    """La machine s'éteint pendant l'ordre : ssh perd le canal (rc 255) → succès."""
+    server, base, store = _shutdown_server(tmp_path, sleep_target="sebas@asus.local")
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 255, stdout="", stderr="Connection to asus.local closed by remote host."
+        )
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 200 and payload == {"ok": True}
+
+
+def test_shutdown_api_reports_ssh_failure(tmp_path, monkeypatch) -> None:
+    server, base, store = _shutdown_server(tmp_path, sleep_target="sebas@asus.local")
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 255, stdout="", stderr="sebas@asus.local: Permission denied (publickey)"
+        )
+
+    import bruittrack.viz as viz_module
+
+    monkeypatch.setattr(viz_module.subprocess, "run", fake_run)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 500 and payload["error"] == "Échec de l'extinction"
+
+
+def test_shutdown_api_unconfigured(tmp_path) -> None:
+    server, base, store = _shutdown_server(tmp_path)
+    try:
+        status, payload = _post(base, "/api/shutdown")
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+    assert status == 500 and payload["error"] == "Extinction non configurée"
+
+
 def test_sleep_api_unconfigured(tmp_path) -> None:
     server, base, store = _sleep_server(tmp_path, "", "")
     try:

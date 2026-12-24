@@ -83,6 +83,8 @@ class VizConfig:
     wol_mac: str = "b0:82:e2:0b:a3:04"  # Wake-on-Lan : PC ASUS à réveiller
     sleep_ssh_target: str = ""  # Veille : cible SSH du même PC (ex. sebas@DESKTOP-9R3RMDG.local)
     sleep_ssh_key: str = ""  # Clé privée SSH utilisée pour la mise en veille
+    shutdown_ssh_target: str = ""  # Extinction : cible SSH (vide ⇒ reprend sleep_ssh_target)
+    shutdown_ssh_key: str = ""  # Extinction : clé privée (vide ⇒ reprend sleep_ssh_key)
 
 
 @dataclass
@@ -331,6 +333,8 @@ def load_config(config_path: str | Path | None = None) -> Config:
         wol_mac=str(viz_dict.get("wol_mac", "b0:82:e2:0b:a3:04")),
         sleep_ssh_target=str(viz_dict.get("sleep_ssh_target", "")).strip(),
         sleep_ssh_key=str(viz_dict.get("sleep_ssh_key", "")).strip(),
+        shutdown_ssh_target=str(viz_dict.get("shutdown_ssh_target", "")).strip(),
+        shutdown_ssh_key=str(viz_dict.get("shutdown_ssh_key", "")).strip(),
     )
 
     config = Config(

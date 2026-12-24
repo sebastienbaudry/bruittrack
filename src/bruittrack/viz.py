@@ -32,16 +32,49 @@ logger = logging.getLogger("bruittrack.viz")
 MAX_POST_BODY = 64 * 1024  # 64 Ko max pour les corps de requêtes POST
 MAX_API_LIMIT = 50_000  # Plafond strict pour les requêtes paginées
 
-# Mise en veille du PC par SSH : le PC s'endort pendant l'ordre, donc ssh peut perdre son
-# canal avant de rendre la main. Ces messages (rc 255) signalent une veille bien lancée,
-# à l'inverse d'un refus d'authentification ou d'un hôte injoignable.
-SLEEP_CUTOFF_HINTS = (
+# Mise en veille / extinction du PC par SSH : le PC s'endort ou s'éteint pendant l'ordre,
+# donc ssh peut perdre son canal avant de rendre la main. Ces messages (rc 255) signalent
+# une action bien lancée, à l'inverse d'un refus d'authentification ou d'un hôte injoignable.
+POWER_CUTOFF_HINTS = (
     "connection closed",
     "closed by remote host",
     "connection reset",
     "broken pipe",
     "kex_exchange_identification",
 )
+
+
+def run_ssh_power_action(target: str, key: str, remote_cmd: str) -> tuple[bool, str]:
+    """Exécute une commande de veille/extinction sur le PC cible via SSH.
+
+    Retourne (ok, detail). Un canal coupé pendant l'ordre vaut succès : la machine
+    s'endort ou s'éteint avant que ssh ne rende la main.
+    """
+    cmd = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+    ]
+    if key:
+        cmd += ["-i", key]
+    cmd += [target, remote_cmd]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=12, check=False)
+    except subprocess.TimeoutExpired:
+        # La machine s'endort / s'éteint avant de répondre à ssh : comportement attendu.
+        return True, "timeout pendant l'ordre"
+    except Exception as e:
+        return False, str(e)
+    if done.returncode == 0:
+        return True, ""
+    detail = (done.stderr or done.stdout or "").strip()
+    if any(hint in detail.lower() for hint in POWER_CUTOFF_HINTS):
+        return True, detail
+    return False, detail or f"ssh code {done.returncode}"
 
 
 PRIVATE_LAN = tuple(
@@ -296,6 +329,7 @@ __MONITOR_CSS__
     <button class="btn" onclick="refreshAll(true)" title="Actualiser" aria-label="Actualiser">↻</button>
     <button class="btn" id="wakePc" onclick="wakePc()" title="Wake-on-LAN — réveille le PC ASUS">⏻ Réveiller</button>
     <button class="btn" id="sleepPc" onclick="sleepPc()" title="Mise en veille — endort le PC ASUS">🌙 Veille</button>
+    <button class="btn" id="shutdownPc" onclick="shutdownPc()" title="Extinction — éteint complètement le PC ASUS">⏻ Éteindre</button>
   </div>
 </header>
 
@@ -1198,6 +1232,26 @@ async function sleepPc() {
       btn.textContent = '✓ PC en veille';
     } else {
       let msg = 'Échec de la veille';
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) {}
+      btn.textContent = '✗ ' + msg;
+    }
+  } catch (e) {
+    btn.textContent = '✗ Erreur réseau';
+  }
+  setTimeout(() => { btn.disabled = false; btn.textContent = original; }, 4000);
+}
+async function shutdownPc() {
+  const btn = document.getElementById('shutdownPc');
+  if (!confirm("Éteindre complètement le PC ASUS ? (il ne pourra être rallumé qu'avec le bouton Réveiller / Wake-on-LAN)")) return;
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Extinction…';
+  try {
+    const r = await postLocal('/api/shutdown', { method: 'POST' });
+    if (r.ok) {
+      btn.textContent = '✓ PC éteint';
+    } else {
+      let msg = "Échec de l'extinction";
       try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) {}
       btn.textContent = '✗ ' + msg;
     }
@@ -3067,7 +3121,11 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
         # Wake-on-Lan : seule action autorisée aussi depuis l'extérieur (DDNS No-IP),
         # sous les mêmes gardes d'authentification/CSRF que les autres actions.
         # La veille (SSH) suit exactement la même règle.
-        if not self._is_local_request() and path not in ("/api/wol", "/api/sleep"):
+        if not self._is_local_request() and path not in (
+            "/api/wol",
+            "/api/sleep",
+            "/api/shutdown",
+        ):
             self._send_json(
                 {"error": "Modifications interdites depuis l'extérieur (lecture seule)"},
                 status=403,
@@ -3108,41 +3166,33 @@ class BruitTrackHandler(http.server.BaseHTTPRequestHandler):
             if not target:
                 self._send_json({"error": "Veille non configurée"}, status=500)
                 return
-            cmd = [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=8",
-                "-o",
-                "StrictHostKeyChecking=accept-new",
-            ]
-            if key:
-                cmd += ["-i", key]
             # SetSuspendState(0 = veille, 1 = forcé, 0 = événements de réveil autorisés)
-            cmd += [target, "rundll32.exe powrprof.dll,SetSuspendState 0,1,0"]
-            try:
-                done = subprocess.run(cmd, capture_output=True, text=True, timeout=12, check=False)
-            except subprocess.TimeoutExpired:
-                # La machine s'endort avant de répondre à ssh : c'est le comportement attendu.
-                done = None
-            except Exception as e:
-                logger.error("Veille échouée: %s", e)
+            ok, detail = run_ssh_power_action(
+                target, key, "rundll32.exe powrprof.dll,SetSuspendState 0,1,0"
+            )
+            if not ok:
+                logger.error("Veille échouée: %s", detail)
                 self._send_json({"error": "Échec de la mise en veille"}, status=500)
                 return
-            if done is not None and done.returncode != 0:
-                detail = (done.stderr or done.stdout or "").strip()
-                if not any(hint in detail.lower() for hint in SLEEP_CUTOFF_HINTS):
-                    logger.error("Veille échouée: %s", detail or f"ssh code {done.returncode}")
-                    self._send_json({"error": "Échec de la mise en veille"}, status=500)
-                    return
-                # Le PC s'est endormi pendant l'ordre : ssh perd le canal avant de rendre la
-                # main (rc 255 + « Connection closed »). La veille a bien été déclenchée.
-                logger.info(
-                    "Veille demandée pour %s (canal ssh coupé pendant l'ordre: %s)", target, detail
-                )
-            else:
-                logger.info("Veille demandée pour %s", target)
+            logger.info("Veille demandée pour %s%s", target, f" ({detail})" if detail else "")
+            self._send_json({"ok": True})
+            return
+        if path == "/api/shutdown":
+            target = (getattr(self.config.viz, "shutdown_ssh_target", "") or "").strip()
+            key = (getattr(self.config.viz, "shutdown_ssh_key", "") or "").strip()
+            # Par défaut l'extinction vise le même PC que la veille, avec la même clé.
+            target = target or (getattr(self.config.viz, "sleep_ssh_target", "") or "").strip()
+            key = key or (getattr(self.config.viz, "sleep_ssh_key", "") or "").strip()
+            if not target:
+                self._send_json({"error": "Extinction non configurée"}, status=500)
+                return
+            # /s = arrêt, /t 0 = immédiat, /f = ferme les applications récalcitrantes
+            ok, detail = run_ssh_power_action(target, key, "shutdown /s /f /t 0")
+            if not ok:
+                logger.error("Extinction échouée: %s", detail)
+                self._send_json({"error": "Échec de l'extinction"}, status=500)
+                return
+            logger.info("Extinction demandée pour %s%s", target, f" ({detail})" if detail else "")
             self._send_json({"ok": True})
             return
         if path == "/api/discomfort":
