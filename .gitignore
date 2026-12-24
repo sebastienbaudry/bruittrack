@@ -42,6 +42,7 @@ tmp/
 # Fichiers résidus créés par erreur
 /f
 /~
+scratch/
 
 # Éditeur / OS
 .vscode/

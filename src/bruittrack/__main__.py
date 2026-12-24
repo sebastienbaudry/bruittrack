@@ -431,7 +431,7 @@ def cmd_log_discomfort(args: argparse.Namespace) -> int:
     )
     t0 = float(args.time) if args.time is not None else time.time()
     log_id = store.log_discomfort(t0=t0, level=args.level, note=args.note)
-    dt = datetime.datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ006
+    dt = datetime.datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S")
     print(
         f"Gêne enregistrée avec succès (ID #{log_id}) à {dt} | Niveau: {args.level}/5 | Note: {args.note or 'Aucune'}"
     )
@@ -460,7 +460,7 @@ def cmd_discomfort_logs(args: argparse.Namespace) -> int:
             print(f"Signalements de gêne enregistrés ({len(logs)}) :")
             print("-" * 75)
             for r in logs:
-                dt = datetime.datetime.fromtimestamp(r["t0"]).strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ006
+                dt = datetime.datetime.fromtimestamp(r["t0"]).strftime("%Y-%m-%d %H:%M:%S")
                 clusters_str = ""
                 if r.get("correlated_clusters"):
                     cl_items = [

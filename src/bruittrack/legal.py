@@ -116,7 +116,7 @@ def generate_legal_report(
             invalid_count += 1
 
         over_legal = bool(ev.get("over_legal") or (flags & (1 << 3)))
-        t = datetime.fromtimestamp(t0)  # noqa: DTZ006
+        t = datetime.fromtimestamp(t0)
         per = periode_of_horaire(t.hour, t.minute)
         lim = emergence_limit(t.hour, t.minute, dur)
 
@@ -153,12 +153,12 @@ def generate_legal_report(
         "period_start": period_start,
         "period_end": period_end,
         "period_start_iso": (
-            datetime.fromtimestamp(period_start).strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ006
+            datetime.fromtimestamp(period_start).strftime("%Y-%m-%d %H:%M:%S")
             if period_start
             else None
         ),
         "period_end_iso": (
-            datetime.fromtimestamp(period_end).strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ006
+            datetime.fromtimestamp(period_end).strftime("%Y-%m-%d %H:%M:%S")
             if period_end
             else None
         ),

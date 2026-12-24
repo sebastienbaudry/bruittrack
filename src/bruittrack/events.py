@@ -394,7 +394,7 @@ class EventDetector:
     def _compute_flags(self, duration_s: float, ambiant_recording_s: float = 30.0) -> int:
         """Flags légaux (CSP R1336-7) : bit3 dépassement légal, bit4 mesure invalide."""
         # Détection : limites légales évaluées sur l'heure locale de début d'événement.
-        t = datetime.fromtimestamp(self.t0_unix)  # noqa: DTZ006
+        t = datetime.fromtimestamp(self.t0_unix)
         peak_db = max(self.peak_lvl_g, self.peak_lvl_d)
         # I58 : la durée du segment seul saturerait le correctif à +6 dB ;
         # on évalue avec la durée cumulée de l'épisode (segments chaînés).
